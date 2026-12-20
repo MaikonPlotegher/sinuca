@@ -4,7 +4,6 @@ android/build/
 android/app/build/
 android/app/.cxx/
 android/local.properties
-android/release.keystore
 server/wallets_db.json
 node_modules/
 dist-apk/

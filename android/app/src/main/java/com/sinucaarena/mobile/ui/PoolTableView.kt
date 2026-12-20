@@ -100,6 +100,13 @@ class PoolTableView(
     private var groupSplashSubtitle: String = ""
     private var groupSplashTimerSec: Float = 0f
     private var matchFinished: Boolean = false
+    private var showResultOverlay: Boolean = false
+    private var resultTitle: String = ""
+    private var resultSubtitle: String = ""
+    private var resultWinnerSlot: Int = 0
+    private var resultPotAmount: Int = 0
+    private var resultAnimElapsed: Float = 0f
+    private var lastCoinClinkCount: Int = 0
     private var botThinkTimerSec: Float = -1f
 
     // Multiplayer Online
@@ -113,6 +120,9 @@ class PoolTableView(
     private val spinModalRect = RectF()
     private val spinModalBallCenter = floatArrayOf(0f, 0f, 0f)
     private val spinModalResetRect = RectF()
+    private val resultModalRect = RectF()
+    private val resultRematchBtnRect = RectF()
+    private val resultMenuBtnRect = RectF()
     private val powerTrackRect = RectF()
     private val fineWheelRect = RectF()
     private val tableOuterRect = RectF()
@@ -122,7 +132,9 @@ class PoolTableView(
 
     // Gestos
     private enum class TouchTarget {
-        NONE, SETTINGS_BTN, SPIN_BTN, SPIN_MODAL_BALL, SPIN_MODAL_RESET, POWER_TRACK, FINE_WHEEL, DRAG_CUE_BALL, TABLE_AIM
+        NONE, SETTINGS_BTN, SPIN_BTN, SPIN_MODAL_BALL, SPIN_MODAL_RESET,
+        RESULT_REMATCH, RESULT_MENU,
+        POWER_TRACK, FINE_WHEEL, DRAG_CUE_BALL, TABLE_AIM
     }
     private var activeTouch: TouchTarget = TouchTarget.NONE
     private var touchDownX: Float = 0f
@@ -168,6 +180,9 @@ class PoolTableView(
         spinOverlayOpen = false
         ballsMoving = false
         matchFinished = false
+        showResultOverlay = false
+        resultAnimElapsed = 0f
+        lastCoinClinkCount = 0
         botThinkTimerSec = -1f
         groupSplashTimerSec = 0f
         lastCountdownBeepSec = -1
@@ -355,13 +370,17 @@ class PoolTableView(
             "match_over" -> {
                 ballsMoving = false
                 matchFinished = true
-                val winnerSlot = json.optInt("winnerSlot", -1)
+                val winnerSlot = json.optInt("winnerSlot", 0).coerceIn(0, 1)
                 if (json.has("yourCoins")) {
                     wallet.syncAuthoritativeCoins(json.optInt("yourCoins", wallet.coins))
                 }
                 val msg = json.optString("reason", "Fim de partida!")
-                bannerText = if (winnerSlot == localPlayerSlot) "VITÓRIA! +100 Moedas!" else msg
-                postDelayed({ onExitToMenu(null) }, 1900)
+                openResultOverlay(
+                    title = if (winnerSlot == localPlayerSlot) "VITÓRIA!" else "DERROTA",
+                    subtitle = msg,
+                    winnerSlot = winnerSlot,
+                    potAmount = CueCatalog.ARENA_POT_COINS
+                )
             }
             "error" -> {
                 onlineClient?.disconnect()
@@ -377,6 +396,41 @@ class PoolTableView(
         groupSplashTitle = "CORES DEFINIDAS!"
         groupSplashSubtitle = "${playerNames[0]}: $c0   •   ${playerNames[1]}: $c1"
         groupSplashTimerSec = 2.6f
+    }
+
+    private fun openResultOverlay(title: String, subtitle: String, winnerSlot: Int, potAmount: Int) {
+        spinOverlayOpen = false
+        showResultOverlay = true
+        resultTitle = title
+        resultSubtitle = subtitle
+        resultWinnerSlot = winnerSlot
+        resultPotAmount = potAmount
+        resultAnimElapsed = 0f
+        lastCoinClinkCount = 0
+        invalidate()
+    }
+
+    private fun handleRematchClick() {
+        when (mode) {
+            GameMode.ARENA_1V1_BOT -> {
+                if (!wallet.spendCoins(CueCatalog.ARENA_BET_COINS)) {
+                    resultSubtitle = "Moedas insuficientes (50 necessárias). Volte ao Menu!"
+                    invalidate()
+                    return
+                }
+                startMode(GameMode.ARENA_1V1_BOT)
+            }
+            GameMode.ARENA_1V1_ONLINE -> {
+                if (wallet.coins < CueCatalog.ARENA_BET_COINS) {
+                    resultSubtitle = "Moedas insuficientes (50 necessárias). Volte ao Menu!"
+                    invalidate()
+                    return
+                }
+                startMode(GameMode.ARENA_1V1_ONLINE, wallet.serverUrl)
+            }
+            GameMode.PASS_AND_PLAY -> startMode(GameMode.PASS_AND_PLAY)
+            GameMode.TIME_ATTACK -> startMode(GameMode.TIME_ATTACK)
+        }
     }
 
     private fun parseGroup(raw: String): BallGroup = when (raw) {
@@ -509,6 +563,31 @@ class PoolTableView(
             spinModalRect.centerX() + 62f,
             spinModalRect.bottom - 12f
         )
+
+        // Modal da Tela de Fim de Partida (2 Perfis + Aposta no Meio + Botões Revanche e Menu)
+        val resW = min(w * 0.72f, 640f)
+        val resH = min(h * 0.78f, 360f)
+        resultModalRect.set(
+            w * 0.5f - resW * 0.5f,
+            h * 0.5f - resH * 0.5f,
+            w * 0.5f + resW * 0.5f,
+            h * 0.5f + resH * 0.5f
+        )
+        val btnW = min(resW * 0.38f, 210f)
+        val btnH = 48f
+        val btnTop = resultModalRect.bottom - btnH - 18f
+        resultRematchBtnRect.set(
+            resultModalRect.centerX() - btnW - 12f,
+            btnTop,
+            resultModalRect.centerX() - 12f,
+            btnTop + btnH
+        )
+        resultMenuBtnRect.set(
+            resultModalRect.centerX() + 12f,
+            btnTop,
+            resultModalRect.centerX() + btnW + 12f,
+            btnTop + btnH
+        )
     }
 
     private fun tableToScreenX(tx: Float): Float = tableOuterRect.left + tx * tableScale
@@ -558,6 +637,24 @@ class PoolTableView(
             }
         }
 
+        if (showResultOverlay) {
+            resultAnimElapsed += dt
+            if (resultPotAmount > 0) {
+                val coinsTotal = 14
+                var landed = 0
+                for (c in 0 until coinsTotal) {
+                    val launchT = 0.20f + c * 0.085f
+                    if (resultAnimElapsed >= launchT + 0.55f) landed++
+                }
+                if (landed > lastCoinClinkCount) {
+                    lastCoinClinkCount = landed
+                    playClackSound(210)
+                    hapticTick(10)
+                }
+            }
+            return
+        }
+
         if (matchFinished || waitingForOnlineOpponent) return
 
         if (ballsMoving) {
@@ -588,8 +685,12 @@ class PoolTableView(
                 wallet.recordTimeAttackScore(timeAttackScore)
                 val rewardCoins = (timeAttackBallsCleared * 3).coerceAtMost(45)
                 if (rewardCoins > 0) wallet.addCoins(rewardCoins)
-                bannerText = "Tempo Esgotado! Pontos: $timeAttackScore (+$rewardCoins Moedas)"
-                postDelayed({ onExitToMenu(null) }, 1800)
+                openResultOverlay(
+                    title = "TEMPO ESGOTADO!",
+                    subtitle = "Pontos: $timeAttackScore  •  Bolas: $timeAttackBallsCleared",
+                    winnerSlot = 0,
+                    potAmount = rewardCoins
+                )
             }
             return
         }
@@ -722,10 +823,22 @@ class PoolTableView(
 
         if (res.matchEnded) {
             matchFinished = true
-            if (mode == GameMode.ARENA_1V1_BOT && res.winnerIndex == 0) {
+            val winnerIdx = res.winnerIndex.coerceIn(0, 1)
+            val pot = if (mode == GameMode.ARENA_1V1_BOT) CueCatalog.ARENA_POT_COINS else 0
+            if (mode == GameMode.ARENA_1V1_BOT && winnerIdx == 0) {
                 wallet.addCoins(CueCatalog.ARENA_POT_COINS)
             }
-            postDelayed({ onExitToMenu(null) }, 2000)
+            val title = when {
+                mode == GameMode.PASS_AND_PLAY -> "VENCEDOR: ${playerNames[winnerIdx].uppercase()}!"
+                winnerIdx == 0 -> "VITÓRIA!"
+                else -> "DERROTA"
+            }
+            openResultOverlay(
+                title = title,
+                subtitle = res.statusBanner,
+                winnerSlot = winnerIdx,
+                potAmount = pot
+            )
             return
         }
 
@@ -783,6 +896,34 @@ class PoolTableView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val x = event.x
         val y = event.y
+
+        // Tela de Fim de Partida: botões Revanche e Voltar ao Menu
+        if (showResultOverlay) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    activeTouch = when {
+                        resultRematchBtnRect.contains(x, y) -> TouchTarget.RESULT_REMATCH
+                        resultMenuBtnRect.contains(x, y) -> TouchTarget.RESULT_MENU
+                        else -> TouchTarget.NONE
+                    }
+                    invalidate()
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (activeTouch == TouchTarget.RESULT_REMATCH && resultRematchBtnRect.contains(x, y)) {
+                        handleRematchClick()
+                    } else if (activeTouch == TouchTarget.RESULT_MENU && resultMenuBtnRect.contains(x, y)) {
+                        cleanup()
+                        onExitToMenu(null)
+                    }
+                    activeTouch = TouchTarget.NONE
+                    invalidate()
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    activeTouch = TouchTarget.NONE
+                }
+            }
+            return true
+        }
 
         // Se a aba central de Efeito estiver aberta, capturar os toques nela e fechar ao clicar fora!
         if (spinOverlayOpen) {
@@ -1012,6 +1153,11 @@ class PoolTableView(
         // 10. Aba central ampliada de Efeito (minimiza ao clicar fora)
         if (spinOverlayOpen) {
             drawExpandedSpinOverlay(canvas)
+        }
+
+        // 11. Tela de Fim de Partida com os 2 Perfis, Aposta no meio, Moedas voando ao Vencedor e Revanche/Menu
+        if (showResultOverlay) {
+            drawMatchResultOverlay(canvas)
         }
 
         postInvalidateOnAnimation()
@@ -1762,5 +1908,217 @@ class PoolTableView(
         textPaint.textSize = 16.5f
         textPaint.color = Color.WHITE
         canvas.drawText(groupSplashSubtitle, rect.centerX(), rect.top + 63f, textPaint)
+    }
+
+    private fun drawMatchResultOverlay(canvas: Canvas) {
+        // Fundo escuro translúcido sobre a mesa
+        fillPaint.color = Color.argb(185, 10, 6, 4)
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fillPaint)
+
+        // Moldura principal de madeira e ouro
+        drawWoodBox(canvas, resultModalRect, 22f, "#F59E0B")
+
+        val cx = resultModalRect.centerX()
+        val top = resultModalRect.top
+
+        // Título e subtítulo
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.isFakeBoldText = true
+        textPaint.textSize = 27f
+        textPaint.color = if (resultTitle.contains("DERROTA")) Color.parseColor("#FCA5A5") else Color.parseColor("#FDE047")
+        canvas.drawText(resultTitle, cx, top + 40f, textPaint)
+
+        textPaint.isFakeBoldText = false
+        textPaint.textSize = 14f
+        textPaint.color = Color.parseColor("#E2E8F0")
+        val subClip = if (resultSubtitle.length > 62) resultSubtitle.take(60) + "..." else resultSubtitle
+        canvas.drawText(subClip, cx, top + 64f, textPaint)
+
+        // Palco Central: Perfil Esquerdo | Aposta no Meio | Perfil Direito
+        val stageCy = resultModalRect.centerY() - 2f
+        val avSize = min(resultModalRect.height() * 0.28f, 88f)
+        val p0Rect = RectF(
+            resultModalRect.left + 36f,
+            stageCy - avSize * 0.5f,
+            resultModalRect.left + 36f + avSize,
+            stageCy + avSize * 0.5f
+        )
+        val p1Rect = RectF(
+            resultModalRect.right - 36f - avSize,
+            stageCy - avSize * 0.5f,
+            resultModalRect.right - 36f,
+            stageCy + avSize * 0.5f
+        )
+
+        val p0Won = resultWinnerSlot == 0
+        val p1Won = resultWinnerSlot == 1
+
+        // Calcular progresso das moedas voando da aposta até a foto do vencedor
+        val coinsTotal = 14
+        val transferRatio = if (resultPotAmount > 0) {
+            ((resultAnimElapsed - 0.20f) / 1.65f).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+        val potRemaining = (resultPotAmount * (1f - transferRatio)).toInt()
+        val winnerReceived = resultPotAmount - potRemaining
+
+        // Placa da Aposta no centro
+        val potW = min(resultModalRect.width() * 0.28f, 165f)
+        val potH = 66f
+        val potRect = RectF(cx - potW * 0.5f, stageCy - potH * 0.5f, cx + potW * 0.5f, stageCy + potH * 0.5f)
+        drawWoodBox(canvas, potRect, 14f, "#F59E0B")
+
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.isFakeBoldText = true
+        textPaint.textSize = 11.5f
+        textPaint.color = Color.parseColor("#D6C3B3")
+        val potLabel = if (resultPotAmount > 0) "APOSTA DA MESA" else "PARTIDA LOCAL"
+        canvas.drawText(potLabel, cx, potRect.top + 21f, textPaint)
+
+        textPaint.textSize = 22f
+        textPaint.color = Color.parseColor("#FBBF24")
+        val potValueText = if (resultPotAmount > 0) "● $potRemaining" else "2P"
+        canvas.drawText(potValueText, cx, potRect.bottom - 14f, textPaint)
+
+        // Desenhar os dois perfis grandes
+        drawResultProfileBox(canvas, p0Rect, playerNames[0], p0Won, if (p0Won) winnerReceived else 0)
+        drawResultProfileBox(canvas, p1Rect, playerNames[1], p1Won, if (p1Won) winnerReceived else 0)
+
+        // Animação das moedas douradas saindo da aposta do meio e voando em arco até a foto do vencedor!
+        if (resultPotAmount > 0) {
+            val targetRect = if (p0Won) p0Rect else p1Rect
+            val destX = targetRect.centerX()
+            val destY = targetRect.centerY()
+
+            for (c in 0 until coinsTotal) {
+                val launchT = 0.20f + c * 0.085f
+                val flightDur = 0.55f
+                val progress = (resultAnimElapsed - launchT) / flightDur
+                if (progress <= 0f || progress >= 1f) continue
+
+                // Curva suave (ease-in-out) com arco para cima e leve variação por moeda
+                val ease = progress * progress * (3f - 2f * progress)
+                val arcHeight = (46f + (c % 4) * 14f) * sin(progress * Math.PI).toFloat()
+                val coinX = cx + (destX - cx) * ease
+                val coinY = stageCy + (destY - stageCy) * ease - arcHeight
+                val coinR = 11f * (1f - 0.15f * progress)
+
+                // Sombra + Moeda Dourada 3D com símbolo $
+                fillPaint.color = Color.argb(90, 0, 0, 0)
+                canvas.drawCircle(coinX + 2f, coinY + 3f, coinR, fillPaint)
+
+                fillPaint.shader = RadialGradient(
+                    coinX - 3f, coinY - 3f, coinR * 1.4f,
+                    Color.parseColor("#FEF08A"), Color.parseColor("#D97706"), Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(coinX, coinY, coinR, fillPaint)
+                fillPaint.shader = null
+
+                strokePaint.color = Color.parseColor("#92400E")
+                strokePaint.strokeWidth = 2f
+                canvas.drawCircle(coinX, coinY, coinR, strokePaint)
+
+                textPaint.textAlign = Paint.Align.CENTER
+                textPaint.isFakeBoldText = true
+                textPaint.textSize = 12f
+                textPaint.color = Color.parseColor("#78350F")
+                canvas.drawText("$", coinX, coinY + 4f, textPaint)
+            }
+        }
+
+        // Botão REVANCHE (Verde Esmeralda)
+        fillPaint.shader = LinearGradient(
+            resultRematchBtnRect.left, resultRematchBtnRect.top,
+            resultRematchBtnRect.left, resultRematchBtnRect.bottom,
+            Color.parseColor("#10B981"), Color.parseColor("#047857"), Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(resultRematchBtnRect, 12f, 12f, fillPaint)
+        fillPaint.shader = null
+        strokePaint.color = Color.parseColor("#6EE7B7")
+        strokePaint.strokeWidth = 2.5f
+        canvas.drawRoundRect(resultRematchBtnRect, 12f, 12f, strokePaint)
+
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.isFakeBoldText = true
+        textPaint.textSize = 15.5f
+        textPaint.color = Color.WHITE
+        canvas.drawText("REVANCHE", resultRematchBtnRect.centerX(), resultRematchBtnRect.centerY() + 6f, textPaint)
+
+        // Botão VOLTAR AO MENU (Madeira/Dourado)
+        fillPaint.shader = LinearGradient(
+            resultMenuBtnRect.left, resultMenuBtnRect.top,
+            resultMenuBtnRect.left, resultMenuBtnRect.bottom,
+            Color.parseColor("#6B361B"), Color.parseColor("#3E1D0C"), Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(resultMenuBtnRect, 12f, 12f, fillPaint)
+        fillPaint.shader = null
+        strokePaint.color = Color.parseColor("#EAB308")
+        strokePaint.strokeWidth = 2.5f
+        canvas.drawRoundRect(resultMenuBtnRect, 12f, 12f, strokePaint)
+
+        textPaint.color = Color.parseColor("#FEF08A")
+        canvas.drawText("VOLTAR AO MENU", resultMenuBtnRect.centerX(), resultMenuBtnRect.centerY() + 6f, textPaint)
+    }
+
+    private fun drawResultProfileBox(
+        canvas: Canvas,
+        rect: RectF,
+        name: String,
+        isWinner: Boolean,
+        receivedCoins: Int
+    ) {
+        // Pulso dourado na foto do vencedor quando as moedas chegam
+        if (isWinner) {
+            val pulse = 4f + sin(resultAnimElapsed * 7f) * 2.5f
+            strokePaint.color = Color.argb(130, 250, 204, 21)
+            strokePaint.strokeWidth = 4f
+            val glow = RectF(rect.left - pulse, rect.top - pulse, rect.right + pulse, rect.bottom + pulse)
+            canvas.drawRoundRect(glow, 16f, 16f, strokePaint)
+        }
+
+        fillPaint.color = if (isWinner) Color.parseColor("#2E2012") else Color.parseColor("#1A110C")
+        canvas.drawRoundRect(rect, 14f, 14f, fillPaint)
+
+        // Avatar
+        val cx = rect.centerX()
+        val cy = rect.centerY() - 5f
+        val headR = rect.width() * 0.17f
+        fillPaint.color = if (isWinner) Color.parseColor("#FEF08A") else Color.parseColor("#756256")
+        canvas.drawCircle(cx, cy - headR * 0.3f, headR, fillPaint)
+        canvas.drawArc(
+            RectF(cx - headR * 1.6f, cy + headR * 0.8f, cx + headR * 1.6f, cy + headR * 2.6f),
+            180f, 180f, true, fillPaint
+        )
+
+        strokePaint.strokeWidth = 3.5f
+        strokePaint.color = if (isWinner) Color.parseColor("#FACC15") else Color.parseColor("#574337")
+        canvas.drawRoundRect(rect, 14f, 14f, strokePaint)
+
+        // Selo VENCEDOR no topo da foto
+        if (isWinner) {
+            val tagR = RectF(cx - 42f, rect.top - 13f, cx + 42f, rect.top + 8f)
+            fillPaint.color = Color.parseColor("#F59E0B")
+            canvas.drawRoundRect(tagR, 8f, 8f, fillPaint)
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.isFakeBoldText = true
+            textPaint.textSize = 10.5f
+            textPaint.color = Color.parseColor("#291507")
+            canvas.drawText("VENCEDOR", cx, tagR.bottom - 5f, textPaint)
+        }
+
+        // Nome abaixo da foto
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.isFakeBoldText = true
+        textPaint.textSize = 15f
+        textPaint.color = if (isWinner) Color.WHITE else Color.parseColor("#A8988E")
+        canvas.drawText(name, cx, rect.bottom + 20f, textPaint)
+
+        // Contador de moedas recebidas subindo dinamicamente!
+        if (isWinner && receivedCoins > 0) {
+            textPaint.textSize = 15f
+            textPaint.color = Color.parseColor("#4ADE80")
+            canvas.drawText("+$receivedCoins ●", cx, rect.bottom + 38f, textPaint)
+        }
     }
 }

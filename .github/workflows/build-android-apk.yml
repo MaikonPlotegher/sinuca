@@ -24,22 +24,26 @@ jobs:
           yes | "$SDKMGR" --licenses > /dev/null || true
           "$SDKMGR" --install "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
 
-      - name: Generate Release Signing Keystore
+      - name: Ensure Release Signing Keystore
         working-directory: android
         env:
           KS_PASS: ${{ secrets.KEYSTORE_PASSWORD || 'SinucaArenaKey2026!' }}
           K_ALIAS: ${{ secrets.KEY_ALIAS || 'sinuca_arena' }}
           K_PASS: ${{ secrets.KEY_PASSWORD || 'SinucaArenaKey2026!' }}
         run: |
-          keytool -genkeypair -v \
-            -keystore release.keystore \
-            -alias "$K_ALIAS" \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -storepass "$KS_PASS" \
-            -keypass "$K_PASS" \
-            -dname "CN=SinucaArena, OU=MobileGame, O=SinucaArena, L=BR, S=SP, C=BR"
+          if [ ! -f release.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore release.keystore \
+              -alias "$K_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$KS_PASS" \
+              -keypass "$K_PASS" \
+              -dname "CN=SinucaArena, OU=MobileGame, O=SinucaArena, L=BR, S=SP, C=BR"
+          else
+            echo "Usando release.keystore persistente para preservar dados do app nas atualizacoes!"
+          fi
 
       - name: Setup Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
