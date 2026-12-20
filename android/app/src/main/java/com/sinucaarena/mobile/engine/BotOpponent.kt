@@ -140,8 +140,8 @@ object BotOpponent {
                 if (score > bestScore) {
                     bestScore = score
                     bestAngle = atan2(shotDy, shotDx)
-                    bestPower = (0.38f + (distCue + distPocket) / 1450f / cosCut.coerceAtLeast(0.45f))
-                        .coerceIn(0.35f, 0.88f)
+                    bestPower = (0.44f + (distCue + distPocket) / 1350f / cosCut.coerceAtLeast(0.45f))
+                        .coerceIn(0.40f, 0.90f)
                 }
             }
         }

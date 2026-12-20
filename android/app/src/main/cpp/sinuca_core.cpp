@@ -17,12 +17,15 @@ constexpr float PLAY_MIN_Y = RAIL_MARGIN;
 constexpr float PLAY_MAX_Y = TABLE_H - RAIL_MARGIN;
 constexpr float BALL_R = 13.8f;
 
-// Rolamento longo e sedoso de pano profissional de sinuca
-constexpr float ROLL_FRICTION = 98.0f;
-constexpr float SLIDE_DRAG = 0.09f;
-constexpr float E_BALL = 0.965f;
-constexpr float E_WALL = 0.83f;
-constexpr float E_JAW = 0.72f;
+// Física de esfera rígida com giro 3D (deslizamento -> rolamento no pano, estilo 8 Ball Pool)
+constexpr float MU_SLIDE = 440.0f;      // Atrito de deslizamento pano-bola (fecha slip v - w)
+constexpr float ROLL_DECEL = 152.0f;    // Resistência de rolamento puro no feltro profissional
+constexpr float AIR_DRAG = 0.135f;      // Arrasto proporcional à velocidade
+constexpr float SWIRL_DECEL = 185.0f;   // Desgaste natural do efeito lateral (side english)
+constexpr float E_BALL = 0.958f;
+constexpr float BALL_THROW = 0.032f;
+constexpr float E_WALL = 0.80f;
+constexpr float E_JAW = 0.70f;
 constexpr int NUM_BALLS = 16;
 
 struct Pocket {
@@ -67,6 +70,9 @@ struct Ball {
     float y;
     float vx;
     float vy;
+    float wx; // velocidade superficial de rolamento no eixo X (wx == vx em rolamento puro)
+    float wy; // velocidade superficial de rolamento no eixo Y (wy == vy em rolamento puro)
+    float wz; // giro lateral (side english) em velocidade tangencial
     bool active;
 };
 
@@ -78,15 +84,7 @@ struct StepTelemetry {
 
 struct EngineState {
     std::array<Ball, NUM_BALLS> balls;
-    float shotDirX = 1.0f;
-    float shotDirY = 0.0f;
-    float cueSpinX = 0.0f;
-    float cueSpinY = 0.0f;
-    float cueSpinSpeed = 0.0f;
-    float storedSpinVx = 0.0f;
-    float storedSpinVy = 0.0f;
-    bool spinPending = false;
-    bool spinActive = false;
+    bool cuePreImpact = false;
     int firstHitBall = -1;
     uint32_t pottedMaskThisShot = 0;
     int railHitsThisShot = 0;
@@ -131,7 +129,13 @@ bool overlapsOtherBalls(int ignoreIdx, float x, float y) {
 
 void setupStandardRack(bool includeCueBall) {
     if (includeCueBall) {
-        gState.balls[0] = {0, PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.24f, TABLE_H * 0.5f, 0.0f, 0.0f, true};
+        gState.balls[0] = {0, PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.24f, TABLE_H * 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, true};
+    } else {
+        gState.balls[0].vx = 0.0f;
+        gState.balls[0].vy = 0.0f;
+        gState.balls[0].wx = 0.0f;
+        gState.balls[0].wy = 0.0f;
+        gState.balls[0].wz = 0.0f;
     }
 
     const int rackOrder[15] = {
@@ -153,18 +157,14 @@ void setupStandardRack(bool includeCueBall) {
             int ballNum = rackOrder[idx++];
             float bx = apexX + row * rowStepX;
             float by = apexY + (col - row * 0.5f) * colStepY;
-            gState.balls[ballNum] = {ballNum, bx, by, 0.0f, 0.0f, true};
+            gState.balls[ballNum] = {ballNum, bx, by, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, true};
         }
     }
 
+    gState.cuePreImpact = false;
     gState.firstHitBall = -1;
     gState.pottedMaskThisShot = 0;
     gState.railHitsThisShot = 0;
-    gState.spinPending = false;
-    gState.spinActive = false;
-    gState.cueSpinSpeed = 0.0f;
-    gState.storedSpinVx = 0.0f;
-    gState.storedSpinVy = 0.0f;
     gState.pottedPocketIndex.fill(-1);
 }
 
@@ -312,50 +312,101 @@ std::string computeWalletHmacHex(const std::string& message) {
 StepTelemetry stepSubframe(float dt) {
     StepTelemetry tel;
 
-    // Desgaste natural leve do efeito durante o deslocamento antes do impacto
-    if (gState.spinPending) {
-        gState.cueSpinSpeed *= std::max(0.0f, 1.0f - 0.25f * dt);
-    }
-
     for (int i = 0; i < NUM_BALLS; ++i) {
         Ball& b = gState.balls[i];
         if (!b.active) continue;
 
-        // Transferência gradual da rotação (follow / draw no eixo real da tacada!) após o impacto
-        if (i == 0 && gState.spinActive) {
-            float spinMag = std::sqrt(gState.storedSpinVx * gState.storedSpinVx + gState.storedSpinVy * gState.storedSpinVy);
-            if (spinMag > 3.0f) {
-                float transfer = std::min(spinMag, 1250.0f * dt);
-                float ratio = transfer / spinMag;
-                b.vx += gState.storedSpinVx * ratio;
-                b.vy += gState.storedSpinVy * ratio;
-                gState.storedSpinVx -= gState.storedSpinVx * ratio;
-                gState.storedSpinVy -= gState.storedSpinVy * ratio;
-            } else {
-                gState.spinActive = false;
-                gState.storedSpinVx = 0.0f;
-                gState.storedSpinVy = 0.0f;
-            }
+        if (b.vx == 0.0f && b.vy == 0.0f && b.wx == 0.0f && b.wy == 0.0f && b.wz == 0.0f) {
+            continue;
         }
 
-        if (b.vx == 0.0f && b.vy == 0.0f) continue;
+        // 1. Atrito pano-bola estilo 8 Ball Pool:
+        // Antes do 1º impacto da branca: velocidade linear previsível (força não é "comida" pelo backspin)
+        // enquanto o giro (wx, wy) desgasta gradualmente no pano conforme a distância/tempo até a bola!
+        float sx = b.vx - b.wx;
+        float sy = b.vy - b.wy;
+        float slip = std::sqrt(sx * sx + sy * sy);
+
+        if (i == 0 && gState.cuePreImpact) {
+            float speed0 = std::sqrt(b.vx * b.vx + b.vy * b.vy);
+            if (speed0 > 0.0f) {
+                float decel = (ROLL_DECEL + 38.0f + speed0 * AIR_DRAG) * dt;
+                float newSpeed = std::max(0.0f, speed0 - decel);
+                if (newSpeed < 1.2f) {
+                    b.vx = 0.0f;
+                    b.vy = 0.0f;
+                } else {
+                    float ratio = newSpeed / speed0;
+                    b.vx *= ratio;
+                    b.vy *= ratio;
+                }
+            }
+            sx = b.vx - b.wx;
+            sy = b.vy - b.wy;
+            slip = std::sqrt(sx * sx + sy * sy);
+            if (slip > 1.5f) {
+                float wear = std::min(slip, 960.0f * dt);
+                b.wx += (sx / slip) * wear;
+                b.wy += (sy / slip) * wear;
+            } else {
+                b.wx = b.vx;
+                b.wy = b.vy;
+            }
+        } else if (slip > 1.5f) {
+            float closeStep = std::min(slip, 3.8f * MU_SLIDE * dt);
+            float ux = sx / slip;
+            float uy = sy / slip;
+            b.vx -= ux * (closeStep * (2.65f / 7.0f));
+            b.vy -= uy * (closeStep * (2.65f / 7.0f));
+            b.wx += ux * (closeStep * (4.35f / 7.0f));
+            b.wy += uy * (closeStep * (4.35f / 7.0f));
+
+            float airFactor = std::max(0.0f, 1.0f - AIR_DRAG * dt);
+            float spinFade = std::max(0.0f, 1.0f - 0.14f * dt);
+            b.vx *= airFactor;
+            b.vy *= airFactor;
+            b.wx *= spinFade;
+            b.wy *= spinFade;
+        } else {
+            float speed0 = std::sqrt(b.vx * b.vx + b.vy * b.vy);
+            if (speed0 > 0.0f) {
+                float decel = (ROLL_DECEL + speed0 * AIR_DRAG) * dt;
+                float newSpeed = std::max(0.0f, speed0 - decel);
+                if (newSpeed < 1.2f) {
+                    b.vx = 0.0f;
+                    b.vy = 0.0f;
+                } else {
+                    float ratio = newSpeed / speed0;
+                    b.vx *= ratio;
+                    b.vy *= ratio;
+                }
+            }
+            b.wx = b.vx;
+            b.wy = b.vy;
+        }
+
+        // Desgaste do giro lateral (side english) no pano
+        if (std::abs(b.wz) <= SWIRL_DECEL * dt) {
+            b.wz = 0.0f;
+        } else {
+            b.wz -= std::copysign(SWIRL_DECEL * dt, b.wz);
+        }
+
+        float speed = std::sqrt(b.vx * b.vx + b.vy * b.vy);
+        float wMag = std::sqrt(b.wx * b.wx + b.wy * b.wy);
+        if (speed < 1.2f && wMag < 3.5f) {
+            b.vx = 0.0f;
+            b.vy = 0.0f;
+            b.wx = 0.0f;
+            b.wy = 0.0f;
+            b.wz = 0.0f;
+            continue;
+        }
 
         b.x += b.vx * dt;
         b.y += b.vy * dt;
 
-        float speed = std::sqrt(b.vx * b.vx + b.vy * b.vy);
-        float decel = ROLL_FRICTION + speed * SLIDE_DRAG;
-        float newSpeed = std::max(0.0f, speed - decel * dt);
-        if (newSpeed < 1.3f) {
-            b.vx = 0.0f;
-            b.vy = 0.0f;
-        } else {
-            float ratio = newSpeed / speed;
-            b.vx *= ratio;
-            b.vy *= ratio;
-        }
-
-        // 1. Captura nas 6 caçapas + garantia se cruzar a abertura
+        // 2. Captura nas 6 caçapas + garantia se cruzar a abertura
         int capturedPocketIdx = -1;
         for (int pIdx = 0; pIdx < 6; ++pIdx) {
             const auto& p = POCKETS[pIdx];
@@ -386,6 +437,9 @@ StepTelemetry stepSubframe(float dt) {
             b.active = false;
             b.vx = 0.0f;
             b.vy = 0.0f;
+            b.wx = 0.0f;
+            b.wy = 0.0f;
+            b.wz = 0.0f;
             b.x = POCKETS[capturedPocketIdx].x;
             b.y = POCKETS[capturedPocketIdx].y;
             gState.pottedPocketIndex[i] = capturedPocketIdx;
@@ -394,38 +448,57 @@ StepTelemetry stepSubframe(float dt) {
             continue;
         }
 
-        // 2. Tabelas retas com efeito lateral (side english)
+        // 3. Tabelas retas com efeito lateral físico (wz morde a borracha na direção correta!)
         bool hitWall = false;
-        float sideKick = (i == 0) ? (gState.cueSpinX * (185.0f + speed * 0.26f)) : 0.0f;
         if (isInVerticalRailSegment(b.y)) {
             if (b.x < PLAY_MIN_X + BALL_R) {
+                float vn = std::abs(b.vx);
+                float eng = b.wz * (0.28f + 0.16f * std::min(1.0f, vn / 600.0f));
                 b.x = PLAY_MIN_X + BALL_R;
-                b.vx = std::abs(b.vx) * E_WALL;
-                b.vy = b.vy * E_WALL + sideKick;
+                b.vx = vn * E_WALL;
+                b.vy = b.vy * 0.88f - eng;
+                b.wx *= -0.38f;
+                b.wy *= 0.88f;
+                b.wz *= 0.42f;
                 hitWall = true;
             } else if (b.x > PLAY_MAX_X - BALL_R) {
+                float vn = std::abs(b.vx);
+                float eng = b.wz * (0.28f + 0.16f * std::min(1.0f, vn / 600.0f));
                 b.x = PLAY_MAX_X - BALL_R;
-                b.vx = -std::abs(b.vx) * E_WALL;
-                b.vy = b.vy * E_WALL - sideKick;
+                b.vx = -vn * E_WALL;
+                b.vy = b.vy * 0.88f + eng;
+                b.wx *= -0.38f;
+                b.wy *= 0.88f;
+                b.wz *= 0.42f;
                 hitWall = true;
             }
         }
 
         if (isInHorizontalRailSegment(b.x)) {
             if (b.y < PLAY_MIN_Y + BALL_R) {
+                float vn = std::abs(b.vy);
+                float eng = b.wz * (0.28f + 0.16f * std::min(1.0f, vn / 600.0f));
                 b.y = PLAY_MIN_Y + BALL_R;
-                b.vy = std::abs(b.vy) * E_WALL;
-                b.vx = b.vx * E_WALL - sideKick;
+                b.vy = vn * E_WALL;
+                b.vx = b.vx * 0.88f + eng;
+                b.wy *= -0.38f;
+                b.wx *= 0.88f;
+                b.wz *= 0.42f;
                 hitWall = true;
             } else if (b.y > PLAY_MAX_Y - BALL_R) {
+                float vn = std::abs(b.vy);
+                float eng = b.wz * (0.28f + 0.16f * std::min(1.0f, vn / 600.0f));
                 b.y = PLAY_MAX_Y - BALL_R;
-                b.vy = -std::abs(b.vy) * E_WALL;
-                b.vx = b.vx * E_WALL + sideKick;
+                b.vy = -vn * E_WALL;
+                b.vx = b.vx * 0.88f - eng;
+                b.wy *= -0.38f;
+                b.wx *= 0.88f;
+                b.wz *= 0.42f;
                 hitWall = true;
             }
         }
 
-        // 3. Quinas suaves das caçapas
+        // 4. Quinas suaves das caçapas
         for (const auto& jaw : JAW_CORNERS) {
             float dx = b.x - jaw.x;
             float dy = b.y - jaw.y;
@@ -441,27 +514,22 @@ StepTelemetry stepSubframe(float dt) {
                 if (vn < 0.0f) {
                     b.vx -= (1.0f + E_JAW) * vn * nx;
                     b.vy -= (1.0f + E_JAW) * vn * ny;
+                    b.wx *= 0.65f;
+                    b.wy *= 0.65f;
+                    b.wz *= 0.50f;
                     hitWall = true;
                 }
             }
         }
 
         if (hitWall) {
-            if (i == 0) {
-                gState.cueSpinX *= 0.45f;
-                // Se rebateu na tabela antes de tocar bola, atualiza o eixo da tacada
-                float nSp = std::sqrt(b.vx * b.vx + b.vy * b.vy);
-                if (nSp > 5.0f) {
-                    gState.shotDirX = b.vx / nSp;
-                    gState.shotDirY = b.vy / nSp;
-                }
-            }
+            if (i == 0) gState.cuePreImpact = false;
             gState.railHitsThisShot++;
             tel.railHitImpact = std::max(tel.railHitImpact, std::min(255, int(speed * 0.22f)));
         }
     }
 
-    // 4. Colisão bola-bola com recuo exato ao instante de contato (Time-of-Impact) para percurso perfeito!
+    // 5. Colisão bola-bola com Time-of-Impact (TOI) + conservação de giro (wx, wy) + throw tangencial
     const float minDist = BALL_R * 2.0f;
     const float minDistSq = minDist * minDist;
 
@@ -485,9 +553,7 @@ StepTelemetry stepSubframe(float dt) {
                 float nx, ny;
                 float rewindT = 0.0f;
 
-                // Recuar exatamente até o ponto tangente de impacto (evita desvio angular em cortes finos!)
                 if (pass == 0 && rSpeedSq > 25.0f) {
-                    // |(dx + rvx*t, dy + rvy*t)|^2 = minDist^2
                     float bCoef = dx * rvx + dy * rvy;
                     if (bCoef > 0.0f) {
                         float disc = bCoef * bCoef - rSpeedSq * (distSq - minDistSq);
@@ -525,7 +591,25 @@ StepTelemetry stepSubframe(float dt) {
                 b.vx += impulse * nx;
                 b.vy += impulse * ny;
 
-                // Avançar o restante da fração do sub-passo com as velocidades novas
+                // Atrito tangencial sutil bola-bola (throw realista)
+                float tx = -ny;
+                float ty = nx;
+                float vRelTan = (a.vx - b.vx) * tx + (a.vy - b.vy) * ty - (a.wz + b.wz) * 0.35f;
+                float maxThrow = impulse * 0.055f;
+                float throwImp = std::clamp(-vRelTan * BALL_THROW, -maxThrow, maxThrow);
+                a.vx += throwImp * tx;
+                a.vy += throwImp * ty;
+                b.vx -= throwImp * tx;
+                b.vy -= throwImp * ty;
+
+                // A rotação horizontal (wx, wy) permanece na bola com mínima perda (~3%) de impacto!
+                a.wx *= 0.97f;
+                a.wy *= 0.97f;
+                b.wx *= 0.97f;
+                b.wy *= 0.97f;
+                a.wz *= 0.88f;
+                b.wz *= 0.88f;
+
                 if (rewindT > 0.0f) {
                     a.x += a.vx * rewindT;
                     a.y += a.vy * rewindT;
@@ -533,16 +617,11 @@ StepTelemetry stepSubframe(float dt) {
                     b.y += b.vy * rewindT;
                 }
 
-                if (gState.firstHitBall == -1 && (i == 0 || j == 0)) {
-                    gState.firstHitBall = (i == 0) ? j : i;
-                }
-
-                // Ativar rotação gradual no EIXO REAL DA TACADA (faz a curva real do follow/draw!)
-                if ((i == 0 || j == 0) && gState.spinPending) {
-                    gState.storedSpinVx = gState.shotDirX * gState.cueSpinSpeed;
-                    gState.storedSpinVy = gState.shotDirY * gState.cueSpinSpeed;
-                    gState.spinActive = std::abs(gState.cueSpinSpeed) > 4.0f;
-                    gState.spinPending = false;
+                if (i == 0 || j == 0) {
+                    gState.cuePreImpact = false;
+                    if (gState.firstHitBall == -1) {
+                        gState.firstHitBall = (i == 0) ? j : i;
+                    }
                 }
 
                 tel.ballHitImpact = std::max(tel.ballHitImpact, std::min(255, int(vrel * 0.24f)));
@@ -572,11 +651,11 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativeRespawnCueBall(
         float offsetY = ((step % 2 == 0) ? 1.0f : -1.0f) * float(step / 2) * (BALL_R * 2.1f);
         float cy = std::clamp(baseY + offsetY, PLAY_MIN_Y + BALL_R + 4.0f, PLAY_MAX_Y - BALL_R - 4.0f);
         if (!overlapsOtherBalls(0, baseX, cy)) {
-            gState.balls[0] = {0, baseX, cy, 0.0f, 0.0f, true};
+            gState.balls[0] = {0, baseX, cy, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, true};
             return JNI_TRUE;
         }
     }
-    gState.balls[0] = {0, baseX, baseY, 0.0f, 0.0f, true};
+    gState.balls[0] = {0, baseX, baseY, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, true};
     return JNI_TRUE;
 }
 
@@ -597,6 +676,9 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativePlaceCueBall(
     gState.balls[0].y = cy;
     gState.balls[0].vx = 0.0f;
     gState.balls[0].vy = 0.0f;
+    gState.balls[0].wx = 0.0f;
+    gState.balls[0].wy = 0.0f;
+    gState.balls[0].wz = 0.0f;
     gState.balls[0].active = true;
     return JNI_TRUE;
 }
@@ -606,31 +688,44 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativeShoot(
         JNIEnv* /*env*/, jobject /*thiz*/,
         jfloat angleRad, jfloat power01, jfloat spinX, jfloat spinY,
         jint forceLevel, jint spinLevel) {
+    for (int i = 0; i < NUM_BALLS; ++i) {
+        gState.balls[i].vx = 0.0f;
+        gState.balls[i].vy = 0.0f;
+        gState.balls[i].wx = 0.0f;
+        gState.balls[i].wy = 0.0f;
+        gState.balls[i].wz = 0.0f;
+    }
+
     Ball& cue = gState.balls[0];
     if (!cue.active) return;
 
     int clampedForce = std::clamp(int(forceLevel), 1, 10);
     int clampedSpinLvl = std::clamp(int(spinLevel), 1, 10);
 
-    float maxSpeed = 1040.0f + float(clampedForce) * 95.0f;
-    float maxSpinCap = 0.30f + float(clampedSpinLvl) * 0.075f;
+    // Curva de força calibrada estilo 8 Ball Pool (toques curtos suaves até estourada firme sem pinball infinito)
+    float maxSpeed = 980.0f + float(clampedForce) * 58.0f;
+    float spinCap = 0.62f + float(clampedSpinLvl) * 0.068f;
 
-    float rawP = std::clamp(float(power01), 0.03f, 1.0f);
-    float speed = (0.09f + 0.91f * std::pow(rawP, 1.22f)) * maxSpeed;
+    float rawP = std::clamp(float(power01), 0.02f, 1.0f);
+    float speed = std::max(24.0f, std::pow(rawP, 1.38f) * maxSpeed);
 
-    gState.shotDirX = std::cos(angleRad);
-    gState.shotDirY = std::sin(angleRad);
-    cue.vx = gState.shotDirX * speed;
-    cue.vy = gState.shotDirY * speed;
+    float dirX = std::cos(angleRad);
+    float dirY = std::sin(angleRad);
+    cue.vx = dirX * speed;
+    cue.vy = dirY * speed;
 
-    gState.cueSpinX = std::clamp(float(spinX), -1.0f, 1.0f) * maxSpinCap;
-    gState.cueSpinY = std::clamp(float(spinY), -1.0f, 1.0f) * maxSpinCap;
-    // Potência real de rotação (funciona forte até em tacadas leves/médias!)
-    gState.cueSpinSpeed = gState.cueSpinY * (320.0f + speed * 0.54f);
-    gState.spinPending = true;
-    gState.spinActive = false;
-    gState.storedSpinVx = 0.0f;
-    gState.storedSpinVy = 0.0f;
+    float effSpinX = std::clamp(float(spinX), -1.0f, 1.0f) * spinCap;
+    float effSpinY = std::clamp(float(spinY), -1.0f, 1.0f) * spinCap;
+
+    // Giro inicial real da esfera rígida proporcional à força e ao ponto de batida na branca
+    float rollFactor = (effSpinY >= 0.0f)
+            ? (0.08f + 1.45f * effSpinY)
+            : (0.08f + 1.60f * effSpinY);
+    cue.wx = dirX * (speed * rollFactor);
+    cue.wy = dirY * (speed * rollFactor);
+    cue.wz = effSpinX * speed * 0.95f;
+
+    gState.cuePreImpact = true;
     gState.firstHitBall = -1;
     gState.pottedMaskThisShot = 0;
     gState.railHitsThisShot = 0;
@@ -663,11 +758,12 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativeStepPhysics(
         if (t.pocketed) anyPocketed = true;
     }
 
-    bool anyMoving = gState.spinActive;
+    bool anyMoving = false;
     float maxSpeed = 0.0f;
     for (int i = 0; i < NUM_BALLS; ++i) {
         const Ball& b = gState.balls[i];
-        if (b.active && (b.vx != 0.0f || b.vy != 0.0f)) {
+        if (!b.active) continue;
+        if (b.vx != 0.0f || b.vy != 0.0f || b.wx != 0.0f || b.wy != 0.0f) {
             anyMoving = true;
             float sp = std::sqrt(b.vx * b.vx + b.vy * b.vy);
             if (sp > maxSpeed) maxSpeed = sp;
@@ -709,6 +805,9 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativeSetBallsState(
         gState.balls[i].y = temp[i * 5 + 1];
         gState.balls[i].vx = temp[i * 5 + 2];
         gState.balls[i].vy = temp[i * 5 + 3];
+        gState.balls[i].wx = 0.0f;
+        gState.balls[i].wy = 0.0f;
+        gState.balls[i].wz = 0.0f;
         gState.balls[i].active = temp[i * 5 + 4] > 0.5f;
     }
 }
@@ -793,16 +892,19 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativeComputeAimGuide(
         res[5] = target.x + nx * (105.0f * std::max(0.30f, vn));
         res[6] = target.y + ny * (105.0f * std::max(0.30f, vn));
 
-        // Guia dinâmica da bola branca mostrando a influência real do Efeito (follow/draw)!
+        // Guia dinâmica da bola branca mostrando a deflexão real de Stun / Follow / Draw!
         int clampedSpinLvl = std::clamp(int(spinLevel), 1, 10);
-        float maxSpinCap = 0.30f + float(clampedSpinLvl) * 0.075f;
-        float effSpinY = std::clamp(float(spinY), -1.0f, 1.0f) * maxSpinCap;
+        float spinCap = 0.62f + float(clampedSpinLvl) * 0.068f;
+        float effSpinY = std::clamp(float(spinY), -1.0f, 1.0f) * spinCap;
+        float effRoll = (effSpinY >= 0.0f)
+                ? (0.12f + 1.35f * effSpinY)
+                : (0.12f + 1.55f * effSpinY);
 
-        float cueDirX = tx + dx * effSpinY * 0.85f;
-        float cueDirY = ty + dy * effSpinY * 0.85f;
+        float cueDirX = tx + dx * (effRoll * 0.48f);
+        float cueDirY = ty + dy * (effRoll * 0.48f);
         float cueLen = std::sqrt(cueDirX * cueDirX + cueDirY * cueDirY);
-        if (cueLen > 0.05f) {
-            float previewDist = 42.0f + std::min(36.0f, cueLen * 32.0f);
+        if (cueLen > 0.04f) {
+            float previewDist = 42.0f + std::min(38.0f, cueLen * 30.0f);
             res[7] = gx + (cueDirX / cueLen) * previewDist;
             res[8] = gy + (cueDirY / cueLen) * previewDist;
         } else {

@@ -11,6 +11,9 @@ export interface BallState {
   y: number;
   vx: number;
   vy: number;
+  wx: number;
+  wy: number;
+  wz: number;
   active: boolean;
 }
 
@@ -29,11 +32,14 @@ const PLAY_MAX_X = TABLE_W - 48;
 const PLAY_MIN_Y = 48;
 const PLAY_MAX_Y = TABLE_H - 48;
 const BALL_R = 13.8;
-const ROLL_FRICTION = 98.0;
-const SLIDE_DRAG = 0.09;
-const E_BALL = 0.965;
-const E_WALL = 0.83;
-const E_JAW = 0.72;
+const MU_SLIDE = 440.0;
+const ROLL_DECEL = 152.0;
+const AIR_DRAG = 0.135;
+const SWIRL_DECEL = 185.0;
+const E_BALL = 0.958;
+const BALL_THROW = 0.032;
+const E_WALL = 0.80;
+const E_JAW = 0.70;
 
 const POCKETS = [
   { x: PLAY_MIN_X - 4, y: PLAY_MIN_Y - 4, r: 21.5 },
@@ -92,6 +98,9 @@ export function createInitialBoard(): AuthoritativeBoard {
     y: TABLE_H * 0.5,
     vx: 0,
     vy: 0,
+    wx: 0,
+    wy: 0,
+    wz: 0,
     active: true
   };
 
@@ -111,6 +120,9 @@ export function createInitialBoard(): AuthoritativeBoard {
         y: apexY + (col - row * 0.5) * colStepY,
         vx: 0,
         vy: 0,
+        wx: 0,
+        wy: 0,
+        wz: 0,
         active: true
       };
     }
@@ -160,6 +172,9 @@ export function placeCueBallAuthoritative(
   board.balls[0].y = cy;
   board.balls[0].vx = 0;
   board.balls[0].vy = 0;
+  board.balls[0].wx = 0;
+  board.balls[0].wy = 0;
+  board.balls[0].wz = 0;
   board.balls[0].active = true;
   return true;
 }
@@ -171,11 +186,11 @@ function respawnCueBall(balls: BallState[]): void {
     const offsetY = (step % 2 === 0 ? 1 : -1) * Math.floor(step / 2) * (BALL_R * 2.1);
     const cy = clamp(baseY + offsetY, PLAY_MIN_Y + BALL_R + 4, PLAY_MAX_Y - BALL_R - 4);
     if (!overlapsOthers(balls, 0, baseX, cy)) {
-      balls[0] = { number: 0, x: baseX, y: cy, vx: 0, vy: 0, active: true };
+      balls[0] = { number: 0, x: baseX, y: cy, vx: 0, vy: 0, wx: 0, wy: 0, wz: 0, active: true };
       return;
     }
   }
-  balls[0] = { number: 0, x: baseX, y: baseY, vx: 0, vy: 0, active: true };
+  balls[0] = { number: 0, x: baseX, y: baseY, vx: 0, vy: 0, wx: 0, wy: 0, wz: 0, active: true };
 }
 
 export interface ShotOutcome {
@@ -185,7 +200,7 @@ export interface ShotOutcome {
 }
 
 /**
- * Executa toda a física da tacada no servidor (480Hz + TOI + efeito gradual idêntico ao C++) e aplica as regras oficiais de Bola 8.
+ * Executa toda a física 3D de esfera rígida da tacada no servidor (480Hz + TOI + deslizamento/rolamento idêntico ao C++).
  */
 export function simulateAndJudgeShot(
   board: AuthoritativeBoard,
@@ -197,29 +212,37 @@ export function simulateAndJudgeShot(
   forceLevel: number,
   spinLevel: number
 ): ShotOutcome {
+  for (let i = 0; i < 16; i++) {
+    board.balls[i].vx = 0;
+    board.balls[i].vy = 0;
+    board.balls[i].wx = 0;
+    board.balls[i].wy = 0;
+    board.balls[i].wz = 0;
+  }
+
   const fLvl = clamp(Math.round(forceLevel), 1, 10);
   const sLvl = clamp(Math.round(spinLevel), 1, 10);
 
-  const maxSpeed = 1040 + fLvl * 95;
-  const maxSpinCap = 0.30 + sLvl * 0.075;
-  const p = clamp(rawPower01, 0.03, 1.0);
-  const speed = (0.09 + 0.91 * Math.pow(p, 1.22)) * maxSpeed;
+  const maxSpeed = 980 + fLvl * 58;
+  const spinCap = 0.62 + sLvl * 0.068;
+  const p = clamp(rawPower01, 0.02, 1.0);
+  const speed = Math.max(24.0, Math.pow(p, 1.38) * maxSpeed);
 
-  let shotDirX = Math.cos(angleRad);
-  let shotDirY = Math.sin(angleRad);
+  const dirX = Math.cos(angleRad);
+  const dirY = Math.sin(angleRad);
 
   const cue = board.balls[0];
-  cue.vx = shotDirX * speed;
-  cue.vy = shotDirY * speed;
+  cue.vx = dirX * speed;
+  cue.vy = dirY * speed;
 
-  let cueSpinX = clamp(rawSpinX, -1, 1) * maxSpinCap;
-  const cueSpinY = clamp(rawSpinY, -1, 1) * maxSpinCap;
-  let cueSpinSpeed = cueSpinY * (320.0 + speed * 0.54);
-  let storedSpinVx = 0;
-  let storedSpinVy = 0;
-  let spinPending = true;
-  let spinActive = false;
+  const effSpinX = clamp(rawSpinX, -1, 1) * spinCap;
+  const effSpinY = clamp(rawSpinY, -1, 1) * spinCap;
+  const rollFactor = effSpinY >= 0 ? 0.08 + 1.45 * effSpinY : 0.08 + 1.60 * effSpinY;
+  cue.wx = dirX * (speed * rollFactor);
+  cue.wy = dirY * (speed * rollFactor);
+  cue.wz = effSpinX * speed * 0.95;
 
+  let cuePreImpact = true;
   let firstHitBall = -1;
   const pottedSet = new Set<number>();
 
@@ -230,47 +253,91 @@ export function simulateAndJudgeShot(
   for (let tick = 0; tick < 480 * 14; tick++) {
     let anyMoving = false;
 
-    if (spinPending) {
-      cueSpinSpeed *= Math.max(0, 1 - 0.25 * dt);
-    }
-
     for (let i = 0; i < 16; i++) {
       const b = board.balls[i];
       if (!b.active) continue;
+      if (b.vx === 0 && b.vy === 0 && b.wx === 0 && b.wy === 0 && b.wz === 0) continue;
 
-      if (i === 0 && spinActive) {
-        const spinMag = Math.hypot(storedSpinVx, storedSpinVy);
-        if (spinMag > 3.0) {
-          const transfer = Math.min(spinMag, 1250.0 * dt);
-          const ratio = transfer / spinMag;
-          b.vx += storedSpinVx * ratio;
-          b.vy += storedSpinVy * ratio;
-          storedSpinVx -= storedSpinVx * ratio;
-          storedSpinVy -= storedSpinVy * ratio;
-          anyMoving = true;
-        } else {
-          spinActive = false;
-          storedSpinVx = 0;
-          storedSpinVy = 0;
+      let sx = b.vx - b.wx;
+      let sy = b.vy - b.wy;
+      let slip = Math.hypot(sx, sy);
+
+      if (i === 0 && cuePreImpact) {
+        const sp0 = Math.hypot(b.vx, b.vy);
+        if (sp0 > 0) {
+          const decel = (ROLL_DECEL + 38.0 + sp0 * AIR_DRAG) * dt;
+          const ns = Math.max(0, sp0 - decel);
+          if (ns < 1.2) {
+            b.vx = 0;
+            b.vy = 0;
+          } else {
+            b.vx *= ns / sp0;
+            b.vy *= ns / sp0;
+          }
         }
+        sx = b.vx - b.wx;
+        sy = b.vy - b.wy;
+        slip = Math.hypot(sx, sy);
+        if (slip > 1.5) {
+          const wear = Math.min(slip, 960.0 * dt);
+          b.wx += (sx / slip) * wear;
+          b.wy += (sy / slip) * wear;
+        } else {
+          b.wx = b.vx;
+          b.wy = b.vy;
+        }
+      } else if (slip > 1.5) {
+        const closeStep = Math.min(slip, 3.8 * MU_SLIDE * dt);
+        const ux = sx / slip;
+        const uy = sy / slip;
+        b.vx -= ux * (closeStep * (2.65 / 7));
+        b.vy -= uy * (closeStep * (2.65 / 7));
+        b.wx += ux * (closeStep * (4.35 / 7));
+        b.wy += uy * (closeStep * (4.35 / 7));
+
+        const airFactor = Math.max(0, 1 - AIR_DRAG * dt);
+        const spinFade = Math.max(0, 1 - 0.14 * dt);
+        b.vx *= airFactor;
+        b.vy *= airFactor;
+        b.wx *= spinFade;
+        b.wy *= spinFade;
+      } else {
+        const sp0 = Math.hypot(b.vx, b.vy);
+        if (sp0 > 0) {
+          const decel = (ROLL_DECEL + sp0 * AIR_DRAG) * dt;
+          const ns = Math.max(0, sp0 - decel);
+          if (ns < 1.2) {
+            b.vx = 0;
+            b.vy = 0;
+          } else {
+            b.vx *= ns / sp0;
+            b.vy *= ns / sp0;
+          }
+        }
+        b.wx = b.vx;
+        b.wy = b.vy;
       }
 
-      if (b.vx === 0 && b.vy === 0) continue;
-      anyMoving = true;
-
-      b.x += b.vx * dt;
-      b.y += b.vy * dt;
+      if (Math.abs(b.wz) <= SWIRL_DECEL * dt) {
+        b.wz = 0;
+      } else {
+        b.wz -= Math.sign(b.wz) * SWIRL_DECEL * dt;
+      }
 
       const sp = Math.hypot(b.vx, b.vy);
-      const decel = ROLL_FRICTION + sp * SLIDE_DRAG;
-      const ns = Math.max(0, sp - decel * dt);
-      if (ns < 1.3) {
+      const wMag = Math.hypot(b.wx, b.wy);
+      if (sp < 1.2 && wMag < 3.5) {
         b.vx = 0;
         b.vy = 0;
-      } else {
-        b.vx *= ns / sp;
-        b.vy *= ns / sp;
+        b.wx = 0;
+        b.wy = 0;
+        b.wz = 0;
+        continue;
       }
+
+      anyMoving = true;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
 
       let capturedPocketIdx = -1;
       for (let pIdx = 0; pIdx < POCKETS.length; pIdx++) {
@@ -303,6 +370,9 @@ export function simulateAndJudgeShot(
         b.active = false;
         b.vx = 0;
         b.vy = 0;
+        b.wx = 0;
+        b.wy = 0;
+        b.wz = 0;
         b.x = POCKETS[capturedPocketIdx].x;
         b.y = POCKETS[capturedPocketIdx].y;
         pottedSet.add(i);
@@ -310,32 +380,50 @@ export function simulateAndJudgeShot(
       }
 
       let hitWall = false;
-      const sideKick = i === 0 ? cueSpinX * (185.0 + sp * 0.26) : 0;
-
       if (isInVerticalRailSegment(b.y)) {
         if (b.x < PLAY_MIN_X + BALL_R) {
+          const vn = Math.abs(b.vx);
+          const eng = b.wz * (0.28 + 0.16 * Math.min(1, vn / 600));
           b.x = PLAY_MIN_X + BALL_R;
-          b.vx = Math.abs(b.vx) * E_WALL;
-          b.vy = b.vy * E_WALL + sideKick;
+          b.vx = vn * E_WALL;
+          b.vy = b.vy * 0.88 - eng;
+          b.wx *= -0.38;
+          b.wy *= 0.88;
+          b.wz *= 0.42;
           hitWall = true;
         } else if (b.x > PLAY_MAX_X - BALL_R) {
+          const vn = Math.abs(b.vx);
+          const eng = b.wz * (0.28 + 0.16 * Math.min(1, vn / 600));
           b.x = PLAY_MAX_X - BALL_R;
-          b.vx = -Math.abs(b.vx) * E_WALL;
-          b.vy = b.vy * E_WALL - sideKick;
+          b.vx = -vn * E_WALL;
+          b.vy = b.vy * 0.88 + eng;
+          b.wx *= -0.38;
+          b.wy *= 0.88;
+          b.wz *= 0.42;
           hitWall = true;
         }
       }
 
       if (isInHorizontalRailSegment(b.x)) {
         if (b.y < PLAY_MIN_Y + BALL_R) {
+          const vn = Math.abs(b.vy);
+          const eng = b.wz * (0.28 + 0.16 * Math.min(1, vn / 600));
           b.y = PLAY_MIN_Y + BALL_R;
-          b.vy = Math.abs(b.vy) * E_WALL;
-          b.vx = b.vx * E_WALL - sideKick;
+          b.vy = vn * E_WALL;
+          b.vx = b.vx * 0.88 + eng;
+          b.wy *= -0.38;
+          b.wx *= 0.88;
+          b.wz *= 0.42;
           hitWall = true;
         } else if (b.y > PLAY_MAX_Y - BALL_R) {
+          const vn = Math.abs(b.vy);
+          const eng = b.wz * (0.28 + 0.16 * Math.min(1, vn / 600));
           b.y = PLAY_MAX_Y - BALL_R;
-          b.vy = -Math.abs(b.vy) * E_WALL;
-          b.vx = b.vx * E_WALL + sideKick;
+          b.vy = -vn * E_WALL;
+          b.vx = b.vx * 0.88 - eng;
+          b.wy *= -0.38;
+          b.wx *= 0.88;
+          b.wz *= 0.42;
           hitWall = true;
         }
       }
@@ -355,19 +443,14 @@ export function simulateAndJudgeShot(
           if (vn < 0) {
             b.vx -= (1 + E_JAW) * vn * nx;
             b.vy -= (1 + E_JAW) * vn * ny;
+            b.wx *= 0.65;
+            b.wy *= 0.65;
+            b.wz *= 0.50;
             hitWall = true;
           }
         }
       }
-
-      if (hitWall && i === 0) {
-        cueSpinX *= 0.45;
-        const nSp = Math.hypot(b.vx, b.vy);
-        if (nSp > 5.0) {
-          shotDirX = b.vx / nSp;
-          shotDirY = b.vy / nSp;
-        }
-      }
+      if (hitWall && i === 0) cuePreImpact = false;
     }
 
     for (let pass = 0; pass < 2; pass++) {
@@ -425,6 +508,23 @@ export function simulateAndJudgeShot(
           b.vx += imp * nx;
           b.vy += imp * ny;
 
+          const tx = -ny;
+          const ty = nx;
+          const vRelTan = (a.vx - b.vx) * tx + (a.vy - b.vy) * ty - (a.wz + b.wz) * 0.35;
+          const maxThrow = imp * 0.055;
+          const throwImp = clamp(-vRelTan * BALL_THROW, -maxThrow, maxThrow);
+          a.vx += throwImp * tx;
+          a.vy += throwImp * ty;
+          b.vx -= throwImp * tx;
+          b.vy -= throwImp * ty;
+
+          a.wx *= 0.97;
+          a.wy *= 0.97;
+          b.wx *= 0.97;
+          b.wy *= 0.97;
+          a.wz *= 0.88;
+          b.wz *= 0.88;
+
           if (rewindT > 0) {
             a.x += a.vx * rewindT;
             a.y += a.vy * rewindT;
@@ -432,21 +532,17 @@ export function simulateAndJudgeShot(
             b.y += b.vy * rewindT;
           }
 
-          if (firstHitBall === -1 && (i === 0 || j === 0)) {
-            firstHitBall = i === 0 ? j : i;
-          }
-
-          if ((i === 0 || j === 0) && spinPending) {
-            storedSpinVx = shotDirX * cueSpinSpeed;
-            storedSpinVy = shotDirY * cueSpinSpeed;
-            spinActive = Math.abs(cueSpinSpeed) > 4.0;
-            spinPending = false;
+          if (i === 0 || j === 0) {
+            cuePreImpact = false;
+            if (firstHitBall === -1) {
+              firstHitBall = i === 0 ? j : i;
+            }
           }
         }
       }
     }
 
-    if (!anyMoving && !spinActive) break;
+    if (!anyMoving) break;
   }
 
   // Julgar resultado da tacada

@@ -140,11 +140,15 @@ class PoolTableView(
     private var activeTouch: TouchTarget = TouchTarget.NONE
     private var touchDownX: Float = 0f
     private var touchDownY: Float = 0f
+    private var powerTouchStartY: Float = 0f
     private var lastWheelY: Float = 0f
     private var fineWheelScroll: Float = 0f
     private var aimDragged: Boolean = false
     private var lastTouchAngleToCue: Float = 0f
     private var lastAimSentMs: Long = 0L
+
+    // Escala base de mira: 100% nas configurações equivale a 25% da velocidade bruta anterior
+    private val baseAimSensScale: Float = 0.25f
 
     private val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     private val density = resources.displayMetrics.density
@@ -478,55 +482,54 @@ class PoolTableView(
 
     private fun computeLayoutRects(w: Float, h: Float) {
         if (w <= 0f || h <= 0f) return
-        val safeX = max(dp(14f), w * 0.022f)
-        val safeY = max(dp(8f), h * 0.020f)
+        val safeX = max(dp(10f), w * 0.016f)
+        val safeY = max(dp(6f), h * 0.015f)
         val powerRight = wallet.powerBarOnRight
 
-        // Botões de Config e Efeito dimensionados em dp reais para qualquer tela Full HD+
-        val cfgSize = min(dp(44f), h * 0.115f)
-        topStripH = safeY + cfgSize + dp(4f)
-        val cfgTop = safeY
-        val cfgLeft = if (powerRight) safeX else (w - safeX - cfgSize)
-        settingsBtnRect.set(cfgLeft, cfgTop, cfgLeft + cfgSize, cfgTop + cfgSize)
-
-        val spinR = cfgSize * 0.56f
-        val spinCx = if (powerRight) {
-            settingsBtnRect.right + spinR + dp(12f)
-        } else {
-            settingsBtnRect.left - spinR - dp(12f)
-        }
-        spinBtnCenter[0] = spinCx
-        spinBtnCenter[1] = settingsBtnRect.centerY()
+        // Botão de Efeito no CANTO SUPERIOR ESQUERDO e Config no CANTO SUPERIOR DIREITO
+        val cfgSize = min(dp(44f), h * 0.118f)
+        val spinR = cfgSize * 0.54f
+        spinBtnCenter[0] = safeX + spinR + dp(2f)
+        spinBtnCenter[1] = safeY + spinR + dp(2f)
         spinBtnCenter[2] = spinR
 
+        settingsBtnRect.set(w - safeX - cfgSize, safeY + dp(2f), w - safeX, safeY + dp(2f) + cfgSize)
+        topStripH = max(settingsBtnRect.bottom, spinBtnCenter[1] + spinBtnCenter[2]) + dp(4f)
+
         // Barra inferior compacta em dp
-        val bottomH = min(dp(54f), h * 0.145f)
+        val bottomH = min(dp(48f), h * 0.132f)
+        bottomBarRect.set(safeX, h - safeY - bottomH, w - safeX, h - safeY)
 
-        // Controles laterais em dp
-        val barW = min(dp(42f), w * 0.062f)
-        val wheelW = min(dp(38f), w * 0.056f)
-        val sideSpan = max(barW, wheelW) + safeX + dp(10f)
+        // Colunas laterais acomodam Efeito/Config no topo e Barra de Força/Roda de Mira abaixo, liberando o topo da mesa!
+        val barW = min(dp(40f), w * 0.058f)
+        val wheelW = min(dp(36f), w * 0.052f)
+        val cornerControlW = max(spinR * 2f + dp(4f), cfgSize)
+        val sideSpan = safeX + max(max(barW, wheelW), cornerControlW) + dp(8f)
 
-        // Mesa grande centralizada aproveitando o máximo da tela
-        val availW = w - sideSpan * 2f
-        val availH = h - topStripH - (bottomH + safeY + dp(4f))
+        // Mesa significativamente ampliada aproveitando a faixa superior livre entre os dois cantos
+        val tableTopMin = if (waitingForOnlineOpponent) topStripH else (safeY + dp(4f))
+        val availW = (w - sideSpan * 2f).coerceAtLeast(dp(200f))
+        val availH = (bottomBarRect.top - dp(5f) - tableTopMin).coerceAtLeast(dp(100f))
         tableScale = min(availW / 1000f, availH / 500f)
         val drawW = 1000f * tableScale
         val drawH = 500f * tableScale
         val tLeft = sideSpan + (availW - drawW) * 0.5f
-        val tTop = topStripH + (availH - drawH) * 0.5f
+        val tTop = tableTopMin + (availH - drawH) * 0.5f
         tableOuterRect.set(tLeft, tTop, tLeft + drawW, tTop + drawH)
 
-        val barH = drawH * 0.74f
-        val barCenterY = tableOuterRect.centerY()
+        // Barra de Força e Roda de Mira posicionadas abaixo dos botões de canto, sem sobreposição
+        val sideControlsMinTop = max(settingsBtnRect.bottom, spinBtnCenter[1] + spinBtnCenter[2]) + dp(8f)
+        val sideControlsMaxBottom = h - safeY - dp(8f)
+        val availSideH = (sideControlsMaxBottom - sideControlsMinTop).coerceAtLeast(dp(100f))
+        val sideCenterY = (sideControlsMinTop + sideControlsMaxBottom) * 0.5f
+
+        val barH = min(drawH * 0.72f, availSideH)
         val barLeft = if (powerRight) (w - safeX - barW) else safeX
-        powerTrackRect.set(barLeft, barCenterY - barH * 0.5f, barLeft + barW, barCenterY + barH * 0.5f)
+        powerTrackRect.set(barLeft, sideCenterY - barH * 0.5f, barLeft + barW, sideCenterY + barH * 0.5f)
 
-        val wheelH = drawH * 0.70f
+        val wheelH = min(drawH * 0.68f, availSideH)
         val wheelLeft = if (powerRight) safeX else (w - safeX - wheelW)
-        fineWheelRect.set(wheelLeft, barCenterY - wheelH * 0.5f, wheelLeft + wheelW, barCenterY + wheelH * 0.5f)
-
-        bottomBarRect.set(safeX, h - safeY - bottomH, w - safeX, h - safeY)
+        fineWheelRect.set(wheelLeft, sideCenterY - wheelH * 0.5f, wheelLeft + wheelW, sideCenterY + wheelH * 0.5f)
 
         // Aba central ampliada de Efeito em dp
         val modalW = min(w * 0.52f, dp(310f))
@@ -843,7 +846,7 @@ class PoolTableView(
     private fun fireLocalPlayerShot(power: Float) {
         if (!canLocalHumanAct()) return
         spinOverlayOpen = false
-        val clampedP = power.coerceIn(0.04f, 1.0f)
+        val clampedP = power.coerceIn(0.02f, 1.0f)
 
         if (mode == GameMode.ARENA_1V1_ONLINE) {
             waitingForServerShotResult = true
@@ -868,10 +871,10 @@ class PoolTableView(
         hapticTick(22)
     }
 
-    private fun computePowerFromTrackY(y: Float): Float {
-        val innerT = powerTrackRect.top + dp(20f)
-        val innerB = powerTrackRect.bottom - dp(8f)
-        return ((y - innerT) / (innerB - innerT).coerceAtLeast(1f)).coerceIn(0f, 1f)
+    private fun computePulledPowerFromDelta(currentY: Float): Float {
+        val pullSpan = (powerTrackRect.height() * 0.72f).coerceAtLeast(dp(90f))
+        val deltaDown = (currentY - powerTouchStartY).coerceAtLeast(0f)
+        return (deltaDown / pullSpan).coerceIn(0f, 1f)
     }
 
     private fun updateSpinFromModalTouch(x: Float, y: Float) {
@@ -974,7 +977,8 @@ class PoolTableView(
 
                 if (powerTrackRect.contains(x, y)) {
                     activeTouch = TouchTarget.POWER_TRACK
-                    pullPower01 = computePowerFromTrackY(y)
+                    powerTouchStartY = y
+                    pullPower01 = 0f
                     invalidate()
                     return true
                 }
@@ -1010,13 +1014,13 @@ class PoolTableView(
             MotionEvent.ACTION_MOVE -> {
                 when (activeTouch) {
                     TouchTarget.POWER_TRACK -> {
-                        pullPower01 = computePowerFromTrackY(y)
+                        pullPower01 = computePulledPowerFromDelta(y)
                     }
                     TouchTarget.FINE_WHEEL -> {
                         val dy = y - lastWheelY
                         lastWheelY = y
-                        fineWheelScroll = (fineWheelScroll + dy) % 16f
-                        aimAngleRad += dy * 0.0020f * wallet.aimSensitivity
+                        fineWheelScroll = (fineWheelScroll + dy) % dp(13f)
+                        aimAngleRad += dy * (0.0020f * baseAimSensScale) * wallet.aimSensitivity
                         notifyOnlineAimThrottled()
                     }
                     TouchTarget.DRAG_CUE_BALL -> {
@@ -1031,18 +1035,18 @@ class PoolTableView(
                         }
                     }
                     TouchTarget.TABLE_AIM -> {
-                        if (!aimDragged && hypot(x - touchDownX, y - touchDownY) > 16f) {
+                        if (!aimDragged && hypot(x - touchDownX, y - touchDownY) > dp(6f)) {
                             aimDragged = true
                         }
                         if (aimDragged) {
                             val cueSx = tableToScreenX(ballsBuf[0])
                             val cueSy = tableToScreenY(ballsBuf[1])
-                            if (hypot(x - cueSx, y - cueSy) > 16f) {
+                            if (hypot(x - cueSx, y - cueSy) > dp(8f)) {
                                 val curAng = atan2(y - cueSy, x - cueSx)
                                 var delta = curAng - lastTouchAngleToCue
                                 while (delta > Math.PI) delta -= (Math.PI * 2).toFloat()
                                 while (delta < -Math.PI) delta += (Math.PI * 2).toFloat()
-                                aimAngleRad += delta * wallet.aimSensitivity
+                                aimAngleRad += delta * baseAimSensScale * wallet.aimSensitivity
                                 lastTouchAngleToCue = curAng
                                 notifyOnlineAimThrottled()
                             }
@@ -1070,14 +1074,14 @@ class PoolTableView(
                         if (!aimDragged && wallet.tapToAim && ballsBuf[4] > 0.5f) {
                             val cueSx = tableToScreenX(ballsBuf[0])
                             val cueSy = tableToScreenY(ballsBuf[1])
-                            if (hypot(x - cueSx, y - cueSy) > 18f) {
+                            if (hypot(x - cueSx, y - cueSy) > dp(10f)) {
                                 aimAngleRad = atan2(y - cueSy, x - cueSx)
                                 notifyOnlineAimThrottled()
                             }
                         }
                     }
                     TouchTarget.POWER_TRACK -> {
-                        if (pullPower01 >= 0.05f) {
+                        if (event.actionMasked == MotionEvent.ACTION_UP && pullPower01 >= 0.035f) {
                             fireLocalPlayerShot(pullPower01)
                         } else {
                             pullPower01 = 0f
@@ -1177,18 +1181,18 @@ class PoolTableView(
         if (waitingForOnlineOpponent) {
             textPaint.textAlign = Paint.Align.CENTER
             textPaint.isFakeBoldText = true
-            textPaint.textSize = 16f
+            textPaint.textSize = dp(13.5f)
             textPaint.color = Color.parseColor("#38BDF8")
-            canvas.drawText("Aguardando oponente online (50 moedas)...", width * 0.5f, settingsBtnRect.centerY() + 5f, textPaint)
+            canvas.drawText("Aguardando oponente online (50 moedas)...", width * 0.5f, settingsBtnRect.centerY() + dp(4.5f), textPaint)
         }
 
-        // Botão Config maior e moderno
-        drawGlassPanel(canvas, settingsBtnRect, 14f, "#475569")
+        // Botão Config no canto superior direito
+        drawGlassPanel(canvas, settingsBtnRect, dp(12f), "#475569")
         val gx = settingsBtnRect.centerX()
         val gy = settingsBtnRect.centerY()
         val gr = settingsBtnRect.width() * 0.23f
         strokePaint.color = Color.parseColor("#E2E8F0")
-        strokePaint.strokeWidth = 3.2f
+        strokePaint.strokeWidth = dp(2.2f)
         canvas.drawCircle(gx, gy, gr, strokePaint)
         canvas.drawCircle(gx, gy, gr * 0.42f, strokePaint)
         for (k in 0 until 8) {
@@ -1200,7 +1204,7 @@ class PoolTableView(
             )
         }
 
-        // Botão Efeito maior ao lado do Config
+        // Botão Efeito no canto superior esquerdo
         val sx = spinBtnCenter[0]
         val sy = spinBtnCenter[1]
         val sr = spinBtnCenter[2]
@@ -1213,16 +1217,16 @@ class PoolTableView(
         fillPaint.shader = null
 
         strokePaint.color = if (spinOverlayOpen) Color.parseColor("#38BDF8") else Color.parseColor("#94A3B8")
-        strokePaint.strokeWidth = 3f
+        strokePaint.strokeWidth = dp(2.2f)
         canvas.drawCircle(sx, sy, sr, strokePaint)
 
-        strokePaint.color = Color.argb(75, 15, 23, 42)
-        strokePaint.strokeWidth = 1.6f
-        canvas.drawLine(sx - sr + 6f, sy, sx + sr - 6f, sy, strokePaint)
-        canvas.drawLine(sx, sy - sr + 6f, sx, sy + sr - 6f, strokePaint)
+        strokePaint.color = Color.argb(85, 15, 23, 42)
+        strokePaint.strokeWidth = dp(1.3f)
+        canvas.drawLine(sx - sr + dp(4f), sy, sx + sr - dp(4f), sy, strokePaint)
+        canvas.drawLine(sx, sy - sr + dp(4f), sx, sy + sr - dp(4f), strokePaint)
 
         fillPaint.color = Color.parseColor("#EF4444")
-        canvas.drawCircle(sx + spinX * sr * 0.72f, sy - spinY * sr * 0.72f, sr * 0.22f, fillPaint)
+        canvas.drawCircle(sx + spinX * sr * 0.72f, sy - spinY * sr * 0.72f, sr * 0.23f, fillPaint)
     }
 
     private fun drawExpandedSpinOverlay(canvas: Canvas) {
@@ -1591,7 +1595,7 @@ class PoolTableView(
             Color.parseColor("#DC2626")
         )
 
-        val activeSegs = (pullPower01 * segCount).toInt()
+        val activeSegs = if (pullPower01 >= 0.035f) max(1, (pullPower01 * segCount + 0.45f).toInt()) else 0
         for (i in 0 until segCount) {
             val top = innerT + i * (segH + segGap)
             val r = RectF(innerL, top, innerR, top + segH)
@@ -1621,7 +1625,7 @@ class PoolTableView(
         textPaint.textSize = dp(9.5f)
         textPaint.isFakeBoldText = true
         textPaint.color = Color.parseColor("#CBD5E1")
-        val pctText = if (pullPower01 >= 0.05f) "${(pullPower01 * 100).toInt()}%" else "FORÇA"
+        val pctText = if (pullPower01 >= 0.035f) "${(pullPower01 * 100).toInt()}%" else "FORÇA"
         canvas.drawText(pctText, stickX, powerTrackRect.top + dp(13.5f), textPaint)
     }
 

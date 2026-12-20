@@ -57,7 +57,7 @@ class SecureWalletStore(context: Context) {
     private fun loadSettings() {
         serverUrl = prefs.getString("server_url", "ws://10.0.2.2:3456/ws") ?: "ws://10.0.2.2:3456/ws"
         tapToAim = prefs.getBoolean("cfg_tap_to_aim", true)
-        aimSensitivity = prefs.getFloat("cfg_aim_sens", 1.0f).coerceIn(0.25f, 2.0f)
+        aimSensitivity = prefs.getFloat("cfg_aim_sens_v2", 1.0f).coerceIn(0.25f, 2.0f)
         powerBarOnRight = prefs.getBoolean("cfg_power_right", false)
         soundEnabled = prefs.getBoolean("cfg_sound", true)
         vibrationEnabled = prefs.getBoolean("cfg_vibrate", true)
@@ -77,7 +77,7 @@ class SecureWalletStore(context: Context) {
         vibrationEnabled = newVibration
         prefs.edit()
             .putBoolean("cfg_tap_to_aim", tapToAim)
-            .putFloat("cfg_aim_sens", aimSensitivity)
+            .putFloat("cfg_aim_sens_v2", aimSensitivity)
             .putBoolean("cfg_power_right", powerBarOnRight)
             .putBoolean("cfg_sound", soundEnabled)
             .putBoolean("cfg_vibrate", vibrationEnabled)
