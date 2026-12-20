@@ -213,17 +213,28 @@ export function simulateAndJudgeShot(
         b.vy *= ns / sp;
       }
 
+      let fellInPocket = false;
       for (const pk of POCKETS) {
         const dx = pk.x - b.x;
         const dy = pk.y - b.y;
         const d = Math.hypot(dx, dy);
         if (d < pk.r) {
-          b.active = false;
-          b.vx = 0;
-          b.vy = 0;
-          pottedSet.add(i);
+          fellInPocket = true;
           break;
         }
+      }
+      if (
+        !fellInPocket &&
+        (b.x < PLAY_MIN_X - 4 || b.x > PLAY_MAX_X + 4 || b.y < PLAY_MIN_Y - 4 || b.y > PLAY_MAX_Y + 4)
+      ) {
+        fellInPocket = true;
+      }
+      if (fellInPocket) {
+        b.active = false;
+        b.vx = 0;
+        b.vy = 0;
+        pottedSet.add(i);
+        continue;
       }
       if (!b.active) continue;
 

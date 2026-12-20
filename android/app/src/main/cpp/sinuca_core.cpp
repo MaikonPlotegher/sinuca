@@ -347,26 +347,46 @@ int stepSubframe(float dt) {
             }
         }
 
-        // 1. Checar queda natural nas 6 caçapas (sem ímã / sem sugar a bola de fora)
+        // 1. Checar queda natural nas 6 caçapas + garantia de captura se cruzar a boca da tabela
+        int capturedPocketIdx = -1;
         for (int pIdx = 0; pIdx < 6; ++pIdx) {
             const auto& p = POCKETS[pIdx];
             float dx = p.x - b.x;
             float dy = p.y - b.y;
-            float distSq = dx * dx + dy * dy;
-
-            if (distSq < p.captureRadius * p.captureRadius) {
-                b.active = false;
-                b.vx = 0.0f;
-                b.vy = 0.0f;
-                b.x = p.x;
-                b.y = p.y;
-                gState.pottedPocketIndex[i] = pIdx;
-                gState.pottedMaskThisShot |= (1u << i);
-                maxImpact = std::max(maxImpact, 210);
+            if (dx * dx + dy * dy < p.captureRadius * p.captureRadius) {
+                capturedPocketIdx = pIdx;
                 break;
             }
         }
-        if (!b.active) continue;
+
+        // Se a bola passou para além da linha das tabelas (dentro de uma das 6 aberturas),
+        // contabiliza imediatamente na caçapa mais próxima para nunca escapar sem pontuar!
+        if (capturedPocketIdx == -1 &&
+            (b.x < PLAY_MIN_X - 4.0f || b.x > PLAY_MAX_X + 4.0f ||
+             b.y < PLAY_MIN_Y - 4.0f || b.y > PLAY_MAX_Y + 4.0f)) {
+            float bestDistSq = 1e9f;
+            for (int pIdx = 0; pIdx < 6; ++pIdx) {
+                float dx = POCKETS[pIdx].x - b.x;
+                float dy = POCKETS[pIdx].y - b.y;
+                float dSq = dx * dx + dy * dy;
+                if (dSq < bestDistSq) {
+                    bestDistSq = dSq;
+                    capturedPocketIdx = pIdx;
+                }
+            }
+        }
+
+        if (capturedPocketIdx != -1) {
+            b.active = false;
+            b.vx = 0.0f;
+            b.vy = 0.0f;
+            b.x = POCKETS[capturedPocketIdx].x;
+            b.y = POCKETS[capturedPocketIdx].y;
+            gState.pottedPocketIndex[i] = capturedPocketIdx;
+            gState.pottedMaskThisShot |= (1u << i);
+            maxImpact = std::max(maxImpact, 210);
+            continue;
+        }
 
         // 2. Colisão com tabelas retas (efeito lateral funciona mesmo em tacadas suaves)
         bool hitWall = false;

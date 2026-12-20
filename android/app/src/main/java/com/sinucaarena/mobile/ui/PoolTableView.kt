@@ -441,51 +441,54 @@ class PoolTableView(
 
     private fun computeLayoutRects(w: Float, h: Float) {
         if (w <= 0f || h <= 0f) return
-        // Margens mais enxutas para deixar a mesa bem maior na tela
-        topStripH = max(48f, h * 0.088f)
-        val sideW = max(58f, w * 0.060f)
-        val bottomH = max(68f, h * 0.148f)
+        // Margens seguras em volta de toda a tela (longe das bordas/cantos arredondados do celular)
+        val safeX = max(24f, w * 0.024f)
+        val safeY = max(14f, h * 0.022f)
+        topStripH = max(56f, h * 0.10f)
+        val bottomH = max(56f, h * 0.122f)
         val powerRight = wallet.powerBarOnRight
 
-        val cfgSize = min(42f, topStripH - 8f)
-        val cfgTop = (topStripH - cfgSize) * 0.5f
-        val cfgLeft = if (powerRight) 12f else (w - cfgSize - 12f)
+        // Botões maiores no topo com margem confortável
+        val cfgSize = min(50f, topStripH - 8f)
+        val cfgTop = safeY
+        val cfgLeft = if (powerRight) safeX else (w - safeX - cfgSize)
         settingsBtnRect.set(cfgLeft, cfgTop, cfgLeft + cfgSize, cfgTop + cfgSize)
 
-        val spinR = cfgSize * 0.56f
+        val spinR = cfgSize * 0.58f
         val spinCx = if (powerRight) {
-            settingsBtnRect.right + spinR + 12f
+            settingsBtnRect.right + spinR + 16f
         } else {
-            settingsBtnRect.left - spinR - 12f
+            settingsBtnRect.left - spinR - 16f
         }
         spinBtnCenter[0] = spinCx
-        spinBtnCenter[1] = topStripH * 0.5f
+        spinBtnCenter[1] = settingsBtnRect.centerY()
         spinBtnCenter[2] = spinR
 
-        // Mesa ampliada centralizada
-        val availW = w - sideW * 2f - 8f
-        val availH = h - topStripH - bottomH - 4f
+        // Controles laterais maiores com margem segura das bordas
+        val barW = max(54f, w * 0.052f)
+        val wheelW = max(48f, w * 0.046f)
+        val sideSpan = max(barW, wheelW) + safeX + 12f
+
+        // Mesa aumentada aproveitando melhor a altura entre o topo e a barra compacta inferior
+        val availW = w - sideSpan * 2f
+        val availH = h - (safeY + cfgSize + 6f) - (bottomH + safeY + 4f)
         tableScale = min(availW / 1000f, availH / 500f)
         val drawW = 1000f * tableScale
         val drawH = 500f * tableScale
-        val tLeft = sideW + 4f + (availW - drawW) * 0.5f
-        val tTop = topStripH + (availH - drawH) * 0.5f
+        val tLeft = sideSpan + (availW - drawW) * 0.5f
+        val tTop = (safeY + cfgSize + 6f) + (availH - drawH) * 0.5f
         tableOuterRect.set(tLeft, tTop, tLeft + drawW, tTop + drawH)
 
-        // Barra de força compacta (lado esquerdo por padrão)
-        val barW = min(48f, sideW - 10f)
-        val barH = drawH * 0.68f
+        val barH = drawH * 0.72f
         val barCenterY = tableOuterRect.centerY()
-        val barLeft = if (powerRight) (w - barW - 8f) else 8f
+        val barLeft = if (powerRight) (w - safeX - barW) else safeX
         powerTrackRect.set(barLeft, barCenterY - barH * 0.5f, barLeft + barW, barCenterY + barH * 0.5f)
 
-        // Roda de Mira Fina no lado direito (oposto à barra de força)
-        val wheelW = min(44f, sideW - 12f)
-        val wheelH = drawH * 0.64f
-        val wheelLeft = if (powerRight) 8f else (w - wheelW - 8f)
+        val wheelH = drawH * 0.68f
+        val wheelLeft = if (powerRight) safeX else (w - safeX - wheelW)
         fineWheelRect.set(wheelLeft, barCenterY - wheelH * 0.5f, wheelLeft + wheelW, barCenterY + wheelH * 0.5f)
 
-        bottomBarRect.set(12f, h - bottomH, w - 12f, h - 4f)
+        bottomBarRect.set(safeX, h - safeY - bottomH, w - safeX, h - safeY)
 
         val modalW = min(w * 0.44f, 360f)
         val modalH = min(h * 0.72f, 340f)
@@ -1028,16 +1031,7 @@ class PoolTableView(
     }
 
     private fun drawTopStripControls(canvas: Canvas) {
-        // Texto curto de status central no topo (sem invadir a mesa)
-        if (bannerText.isNotBlank()) {
-            textPaint.textAlign = Paint.Align.CENTER
-            textPaint.isFakeBoldText = true
-            textPaint.textSize = 16f
-            textPaint.color = Color.parseColor("#EDE0D4")
-            canvas.drawText(bannerText, width * 0.5f, topStripH * 0.62f, textPaint)
-        }
-
-        // Botão de Configurações (⚙)
+        // Sem textos de aviso no topo (tela limpa) — apenas botões de Config e Efeito!
         drawWoodBox(canvas, settingsBtnRect, 12f)
         val gx = settingsBtnRect.centerX()
         val gy = settingsBtnRect.centerY()
@@ -1374,12 +1368,6 @@ class PoolTableView(
             }
         }
 
-        if (mode != GameMode.TIME_ATTACK && rules.ballInHand && canLocalHumanAct()) {
-            strokePaint.color = Color.parseColor("#FBBF24")
-            strokePaint.strokeWidth = 2.5f
-            canvas.drawCircle(cx, cy, 22f * tableScale, strokePaint)
-        }
-
         // Taco INTEIRO realista sobre a mesa (haste longa + anel + cabo + borracha traseira)
         val dirX = cos(aimAngleRad)
         val dirY = sin(aimAngleRad)
@@ -1586,12 +1574,12 @@ class PoolTableView(
             canvas.drawText("● ${CueCatalog.ARENA_POT_COINS}", cx, plaqueRect.bottom - 10f, textPaint)
         }
 
-        // 2. Perfis quadrados com Timer + Calhas de 7 Bolas (Jogador 1 à esquerda, Jogador 2 à direita)
-        val sideAvailW = (plaqueRect.left - bottomBarRect.left) - 16f
+        // 2. Perfis quadrados compactos com Timer + Calhas enxutas de 7 Bolas
+        val compactSideW = min((plaqueRect.left - bottomBarRect.left) - 18f, 255f)
         drawPlayerProfileAndTray(
             canvas = canvas,
             areaLeft = bottomBarRect.left + 4f,
-            areaWidth = sideAvailW,
+            areaWidth = compactSideW,
             centerY = cy,
             playerIdx = 0,
             isActive = rules.currentPlayer == 0,
@@ -1599,8 +1587,8 @@ class PoolTableView(
         )
         drawPlayerProfileAndTray(
             canvas = canvas,
-            areaLeft = plaqueRect.right + 12f,
-            areaWidth = (bottomBarRect.right - plaqueRect.right) - 16f,
+            areaLeft = bottomBarRect.right - compactSideW - 4f,
+            areaWidth = compactSideW,
             centerY = cy,
             playerIdx = 1,
             isActive = rules.currentPlayer == 1,
@@ -1674,25 +1662,25 @@ class PoolTableView(
         isActive: Boolean,
         alignRight: Boolean
     ) {
-        val avSize = min(bottomBarRect.height() - 10f, 62f)
+        val avSize = min(bottomBarRect.height() - 6f, 50f)
         val avLeft = if (alignRight) (areaLeft + areaWidth - avSize) else areaLeft
         val avRect = RectF(avLeft, centerY - avSize * 0.5f, avLeft + avSize, centerY + avSize * 0.5f)
 
         val ratio = (turnTimeLeftSec / turnDurationSec.coerceAtLeast(1f)).coerceIn(0f, 1f)
         drawProfileSquareWithTimer(canvas, avRect, isActive, turnTimeLeftSec.toInt(), ratio)
 
-        val contentLeft = if (alignRight) areaLeft else (avRect.right + 10f)
-        val contentW = (areaWidth - avSize - 10f).coerceAtLeast(90f)
+        val contentLeft = if (alignRight) areaLeft else (avRect.right + 8f)
+        val contentW = (areaWidth - avSize - 8f).coerceAtLeast(84f)
         val group = rules.playerGroups[playerIdx]
 
-        // Calha de 7 bolas de madeira
-        val rackH = 22f
-        val rackTop = centerY - rackH - 2f
+        // Calha enxuta de 7 bolas de madeira
+        val rackH = 19f
+        val rackTop = centerY - rackH - 1f
         val rackRect = RectF(contentLeft, rackTop, contentLeft + contentW, rackTop + rackH)
-        drawWoodBox(canvas, rackRect, 8f, if (isActive) "#10B981" else "#6E4A35")
+        drawWoodBox(canvas, rackRect, 7f, if (isActive) "#10B981" else "#6E4A35")
 
         val slotW = contentW / 7f
-        val ballR = min(slotW * 0.38f, 10.5f)
+        val ballR = min(slotW * 0.36f, 9.2f)
 
         val remainingBalls = mutableListOf<Int>()
         when (group) {
