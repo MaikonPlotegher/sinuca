@@ -235,7 +235,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun makeHeroMenuCard(
         emblemKind: Int,
-        badgeText: String,
         title: String,
         subtitle: String,
         topHex: String,
@@ -247,33 +246,21 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             background = bevelDrawable(topHex, bottomHex, borderHex, 20, 2)
-            setPadding(dp(16), dp(14), dp(16), dp(16))
+            setPadding(dp(16), dp(16), dp(16), dp(16))
             isClickable = true
             isFocusable = true
             setOnClickListener { onClick() }
 
-            // Selo superior
-            addView(TextView(context).apply {
-                text = badgeText
-                textSize = 11f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor("#FDE68A"))
-                background = bevelDrawable("#3A2010", "#241309", borderHex, 99, 1)
-                setPadding(dp(12), dp(3), dp(12), dp(3))
-            })
-
-            // Ícone ilustrado em Canvas
             addView(
                 CardEmblemView(context, emblemKind),
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-                    topMargin = dp(6)
-                    bottomMargin = dp(6)
+                    bottomMargin = dp(8)
                 }
             )
 
             addView(TextView(context).apply {
                 text = title
-                textSize = 21f
+                textSize = 22f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.WHITE)
                 setShadowLayer(4f, 0f, 2f, Color.BLACK)
@@ -282,21 +269,10 @@ class MainActivity : AppCompatActivity() {
 
             addView(TextView(context).apply {
                 text = subtitle
-                textSize = 12.5f
-                setTextColor(Color.parseColor("#E2E8F0"))
-                gravity = Gravity.CENTER
-                setPadding(0, dp(3), 0, dp(8))
-            })
-
-            // Botão interno dourado
-            addView(TextView(context).apply {
-                text = "ENTRAR"
                 textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor("#291507"))
+                setTextColor(Color.parseColor("#D6E2EC"))
                 gravity = Gravity.CENTER
-                background = bevelDrawable("#FDE047", "#D97706", "#FEF08A", 10, 1)
-                setPadding(dp(22), dp(6), dp(22), dp(6))
+                setPadding(0, dp(4), 0, 0)
             })
         }
     }
@@ -309,39 +285,26 @@ class MainActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(14), dp(22), dp(16))
+            setPadding(dp(24), dp(16), dp(24), dp(18))
         }
 
-        // CABEÇALHO ESTILO CLUBE DE SINUCA
+        // Cabeçalho limpo: Título + Moedas + Engrenagem
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = bevelDrawable("#4B2816", "#2D160B", "#8C6239", 16, 2)
-            setPadding(dp(16), dp(10), dp(14), dp(10))
+            setPadding(dp(18), dp(10), dp(14), dp(10))
         }
 
-        val eqSpec = wallet.getEquippedSpec()
-        val eqProg = wallet.getEquippedProgress()
-
-        val brandCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        topBar.addView(TextView(this).apply {
+            text = "SINUCA ARENA"
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#FDE68A"))
+            setShadowLayer(4f, 0f, 2f, Color.BLACK)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            addView(TextView(context).apply {
-                text = "SINUCA ARENA"
-                textSize = 23f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor("#FDE68A"))
-                setShadowLayer(4f, 0f, 2f, Color.BLACK)
-            })
-            addView(TextView(context).apply {
-                text = "${eqSpec.name}  •  Força ${eqProg.forceLevel}  |  Efeito ${eqProg.spinLevel}  |  Tempo ${eqProg.turnDurationSeconds()}s"
-                textSize = 12f
-                setTextColor(Color.parseColor("#D6C3B3"))
-            })
-        }
-        topBar.addView(brandCol)
+        })
 
-        // Cofre de Moedas Dourado
         val coinsPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -353,17 +316,16 @@ class MainActivity : AppCompatActivity() {
             ).apply { marginEnd = dp(10) }
 
             addView(TextView(context).apply {
-                text = "● ${wallet.coins} MOEDAS"
-                textSize = 15f
+                text = "● ${wallet.coins}"
+                textSize = 16f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#FBBF24"))
             })
 
             if (wallet.coins < CueCatalog.ARENA_BET_COINS) {
                 addView(
-                    makeGoldActionBtn("+50 Grátis", "#10B981", "#047857", "#6EE7B7", 11.5f) {
+                    makeGoldActionBtn("+50", "#10B981", "#047857", "#6EE7B7", 12f) {
                         if (wallet.claimRescueBonus()) {
-                            Toast.makeText(context, "+50 moedas adicionadas!", Toast.LENGTH_SHORT).show()
                             showMainMenu(null)
                         }
                     }.apply {
@@ -377,82 +339,61 @@ class MainActivity : AppCompatActivity() {
         }
         topBar.addView(coinsPill)
 
-        // Botão de Configurações no topo
-        val settingsBtn = makeGoldActionBtn("⚙ Config", "#5C321B", "#3B1E0E", "#C89D66", 13.5f) {
-            showSettingsModal(onChanged = {})
+        val settingsBtn = makeGoldActionBtn("⚙", "#5C321B", "#3B1E0E", "#C89D66", 17f) {
+            showSettingsModal(inGame = false, onChanged = {})
         }
         topBar.addView(settingsBtn)
         root.addView(topBar)
 
-        // Mensagem da partida anterior, se houver
-        if (!lastMatchMessage.isNullOrBlank()) {
-            root.addView(TextView(this).apply {
-                text = lastMatchMessage
-                textSize = 13.5f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor("#FEF08A"))
-                gravity = Gravity.CENTER
-                background = bevelDrawable("#1F3A2E", "#12241C", "#10B981", 12, 2)
-                setPadding(dp(14), dp(8), dp(14), dp(8))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(8) }
-            })
-        }
-
-        // 3 CARDS PRINCIPAIS DE JOGO
+        // 3 Cards limpos no centro
         val cardsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f
-            ).apply { topMargin = dp(12) }
+            ).apply { topMargin = dp(16) }
         }
 
         val playCard = makeHeroMenuCard(
             emblemKind = 0,
-            badgeText = "ARENA COMPETITIVA",
-            title = "JOGAR 1v1",
-            subtitle = "Aposta: 50 Moedas\nVencedor leva 100 Moedas",
+            title = "JOGAR",
+            subtitle = "1v1 • 50 Moedas",
             topHex = "#15654D",
             bottomHex = "#0B3B2C",
             borderHex = "#34D399"
         ) {
             showPlay1v1Modal()
         }
-        cardsRow.addView(playCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.08f).apply {
-            marginEnd = dp(12)
+        cardsRow.addView(playCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+            marginEnd = dp(14)
         })
 
         val trainCard = makeHeroMenuCard(
             emblemKind = 1,
-            badgeText = "2 MESAS LIVRES",
             title = "TREINAR",
-            subtitle = "Contra o Tempo &\n2 Pessoas no Mesmo Celular",
+            subtitle = "2 Mesas",
             topHex = "#1E4E68",
             bottomHex = "#102C3D",
             borderHex = "#60A5FA"
         ) {
             showTrainModal()
         }
-        cardsRow.addView(trainCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.08f).apply {
-            marginEnd = dp(12)
+        cardsRow.addView(trainCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+            marginEnd = dp(14)
         })
 
         val cuesCard = makeHeroMenuCard(
             emblemKind = 2,
-            badgeText = "OFICINA DO JOGADOR",
             title = "TACOS",
-            subtitle = "Desbloqueie e Evolua\nForça • Efeito • Tempo",
+            subtitle = "Força • Efeito • Tempo",
             topHex = "#6B361B",
             bottomHex = "#3E1D0C",
             borderHex = "#F59E0B"
         ) {
             showCueShopScreen()
         }
-        cardsRow.addView(cuesCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.92f))
+        cardsRow.addView(cuesCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.9f))
 
         root.addView(cardsRow)
         backdrop.addView(root)
@@ -497,11 +438,8 @@ class MainActivity : AppCompatActivity() {
         return Pair(dialog, panel)
     }
 
-    /**
-     * Menu de Configurações (acessível no Menu Inicial e durante a partida pelo botão Config!).
-     */
-    private fun showSettingsModal(onChanged: () -> Unit) {
-        val (dialog, panel) = createWoodDialogShell("CONFIGURAÇÕES DE JOGO & MIRA")
+    private fun showSettingsModal(inGame: Boolean, onChanged: () -> Unit) {
+        val (dialog, panel) = createWoodDialogShell("CONFIGURAÇÕES")
 
         var tapToAim = wallet.tapToAim
         var sens = wallet.aimSensitivity
@@ -511,10 +449,9 @@ class MainActivity : AppCompatActivity() {
 
         fun makeToggleRow(
             title: String,
-            desc: String,
             initialState: Boolean,
-            onText: String = "ATIVADO",
-            offText: String = "DESATIVADO",
+            onText: String = "ON",
+            offText: String = "OFF",
             onToggle: (Boolean) -> Unit
         ): LinearLayout {
             var state = initialState
@@ -522,34 +459,25 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 background = bevelDrawable("#331A0E", "#221109", "#6E4A35", 12, 1)
-                setPadding(dp(14), dp(10), dp(14), dp(10))
+                setPadding(dp(14), dp(9), dp(14), dp(9))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(8) }
 
-                val textCol = LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
+                addView(TextView(context).apply {
+                    text = title
+                    textSize = 15f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    addView(TextView(context).apply {
-                        text = title
-                        textSize = 15f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(Color.WHITE)
-                    })
-                    addView(TextView(context).apply {
-                        text = desc
-                        textSize = 12f
-                        setTextColor(Color.parseColor("#C7B2A3"))
-                    })
-                }
-                addView(textCol)
+                })
 
                 val btn = TextView(context).apply {
                     typeface = Typeface.DEFAULT_BOLD
                     textSize = 13f
                     gravity = Gravity.CENTER
-                    setPadding(dp(16), dp(8), dp(16), dp(8))
+                    setPadding(dp(16), dp(7), dp(16), dp(7))
                 }
 
                 fun refreshBtn() {
@@ -574,29 +502,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 1. Clicar para Mirar
-        panel.addView(
-            makeToggleRow(
-                title = "Clicar na Mesa para Mirar",
-                desc = "Aponta a linha de mira direto onde você tocar no pano",
-                initialState = tapToAim
-            ) {
-                tapToAim = it
-            }
-        )
+        panel.addView(makeToggleRow("Toque para Mirar", tapToAim) { tapToAim = it })
 
-        // 2. Controle deslizante de Sensibilidade da Mira
         val sensBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = bevelDrawable("#331A0E", "#221109", "#6E4A35", 12, 1)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setPadding(dp(14), dp(9), dp(14), dp(9))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8) }
         }
         val sensLabel = TextView(this).apply {
-            text = "Sensibilidade ao Arrastar a Mira: ${(sens * 100).toInt()}%"
+            text = "Sensibilidade: ${(sens * 100).toInt()}%"
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#FDE68A"))
@@ -604,12 +522,12 @@ class MainActivity : AppCompatActivity() {
         sensBox.addView(sensLabel)
 
         val seek = SeekBar(this).apply {
-            max = 175 // 25% até 200%
+            max = 175
             progress = ((sens - 0.25f) * 100f).toInt().coerceIn(0, 175)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                     sens = (25 + progress) / 100f
-                    sensLabel.text = "Sensibilidade ao Arrastar a Mira: ${(sens * 100).toInt()}%"
+                    sensLabel.text = "Sensibilidade: ${(sens * 100).toInt()}%"
                     wallet.updateSettings(tapToAim, sens, powerRight, sound, vibrate)
                     onChanged()
                 }
@@ -620,47 +538,49 @@ class MainActivity : AppCompatActivity() {
         sensBox.addView(seek)
         panel.addView(sensBox)
 
-        // 3. Lado da Barra de Força
-        panel.addView(
-            makeToggleRow(
-                title = "Posição da Barra de Força do Taco",
-                desc = "Escolha o lado da tela para puxar o taco",
-                initialState = powerRight,
-                onText = "DIREITA",
-                offText = "ESQUERDA"
-            ) {
-                powerRight = it
-            }
-        )
+        panel.addView(makeToggleRow("Barra de Força", powerRight, "DIREITA", "ESQUERDA") { powerRight = it })
 
-        // 4. Som e Vibração lado a lado
         val bottomToggles = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
         bottomToggles.addView(
-            makeToggleRow("Sons", "Impacto das bolas", sound, "SOM ON", "MUDO") { sound = it },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+            makeToggleRow("Som", sound) { sound = it },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
         )
         bottomToggles.addView(
-            makeToggleRow("Vibração", "Feedback na tacada", vibrate, "VIBRAR", "OFF") { vibrate = it },
+            makeToggleRow("Vibração", vibrate) { vibrate = it },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
         panel.addView(bottomToggles)
+
+        if (inGame) {
+            panel.addView(
+                makeGoldActionBtn("SAIR PARA O MENU", "#991B1B", "#5C0E0E", "#FCA5A5", 14f) {
+                    dialog.dismiss()
+                    activeTableView?.cleanup()
+                    showMainMenu(null)
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(8) }
+                }
+            )
+        }
 
         dialog.show()
     }
 
     private fun showTrainModal() {
-        val (dialog, panel) = createWoodDialogShell("ESCOLHA A MESA DE TREINO")
+        val (dialog, panel) = createWoodDialogShell("TREINAR")
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
 
         val mesa1 = makeModeChoiceBox(
-            badge = "MESA 1 • DESAFIO SOLO",
             title = "Contra o Tempo",
-            desc = "Mate as bolas antes do relógio central zerar!\n+5s por bola • +15s ao limpar a mesa",
+            desc = "Mate antes de zerar",
             topHex = "#15654D",
             bottomHex = "#0B3B2C",
             borderHex = "#34D399"
@@ -673,9 +593,8 @@ class MainActivity : AppCompatActivity() {
         })
 
         val mesa2 = makeModeChoiceBox(
-            badge = "MESA 2 • LOCAL 2P",
             title = "Passa e Joga",
-            desc = "2 jogadores no mesmo celular!\nVermelhas vs Amarelas + Bola 8 Preta",
+            desc = "2 Pessoas no Celular",
             topHex = "#1E4E68",
             bottomHex = "#102C3D",
             borderHex = "#60A5FA"
@@ -691,15 +610,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPlay1v1Modal() {
         if (wallet.coins < CueCatalog.ARENA_BET_COINS) {
-            Toast.makeText(
-                this,
-                "Saldo insuficiente (50 moedas)! Clique em +50 Grátis no topo.",
-                Toast.LENGTH_LONG
-            ).show()
+            Toast.makeText(this, "Precisa de 50 moedas! Use +50 no topo.", Toast.LENGTH_SHORT).show()
             return
         }
 
-        val (dialog, panel) = createWoodDialogShell("ARENA 1v1 — APOSTA: 50 MOEDAS (POTE: 100)")
+        val (dialog, panel) = createWoodDialogShell("JOGAR 1v1 • 50 MOEDAS")
 
         val urlInput = EditText(this).apply {
             setText(wallet.serverUrl)
@@ -715,13 +630,12 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
+            ).apply { bottomMargin = dp(10) }
         }
 
         val onlineBox = makeModeChoiceBox(
-            badge = "MULTIPLAYER WI-FI / SERVIDOR",
-            title = "1v1 Online Real",
-            desc = "Conecta no Servidor Anti-Cheat.\nCada jogador entra com 50 moedas!",
+            title = "Online 1v1",
+            desc = "Prêmio: 100 Moedas",
             topHex = "#15654D",
             bottomHex = "#0B3B2C",
             borderHex = "#34D399"
@@ -735,9 +649,8 @@ class MainActivity : AppCompatActivity() {
         })
 
         val botBox = makeModeChoiceBox(
-            badge = "PARTIDA IMEDIATA",
-            title = "1v1 vs Bot Mestre",
-            desc = "Jogue agora valendo 50 moedas!\nVença para ganhar 100 moedas.",
+            title = "Contra Bot",
+            desc = "Prêmio: 100 Moedas",
             topHex = "#6B361B",
             bottomHex = "#3E1D0C",
             borderHex = "#F59E0B"
@@ -750,18 +663,11 @@ class MainActivity : AppCompatActivity() {
         row.addView(botBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         panel.addView(row)
-        panel.addView(TextView(this).apply {
-            text = "Servidor WebSocket 1v1 Online:"
-            textSize = 12f
-            setTextColor(Color.parseColor("#D6C3B3"))
-            setPadding(0, 0, 0, dp(4))
-        })
         panel.addView(urlInput)
         dialog.show()
     }
 
     private fun makeModeChoiceBox(
-        badge: String,
         title: String,
         desc: String,
         topHex: String,
@@ -773,33 +679,23 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             background = bevelDrawable(topHex, bottomHex, borderHex, 16, 2)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+            setPadding(dp(16), dp(18), dp(16), dp(18))
             isClickable = true
             isFocusable = true
             setOnClickListener { onClick() }
 
             addView(TextView(context).apply {
-                text = badge
-                textSize = 10.5f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor("#FDE68A"))
-            })
-            addView(TextView(context).apply {
                 text = title
-                textSize = 19f
+                textSize = 20f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.WHITE)
-                setPadding(0, dp(4), 0, dp(4))
             })
             addView(TextView(context).apply {
                 text = desc
-                textSize = 12.5f
-                setTextColor(Color.parseColor("#E2E8F0"))
+                textSize = 13f
+                setTextColor(Color.parseColor("#D6E2EC"))
                 gravity = Gravity.CENTER
-                setPadding(0, 0, 0, dp(10))
-            })
-            addView(makeGoldActionBtn("JOGAR AGORA", "#F59E0B", "#B45309", "#FEF08A", 12.5f) {
-                onClick()
+                setPadding(0, dp(4), 0, 0)
             })
         }
     }
@@ -819,19 +715,19 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(10), dp(14), dp(10))
 
             addView(TextView(context).apply {
-                text = "OFICINA & LOJA DE TACOS"
+                text = "TACOS"
                 textSize = 20f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#FDE68A"))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
             addView(TextView(context).apply {
-                text = "● ${wallet.coins} MOEDAS   "
+                text = "● ${wallet.coins}   "
                 textSize = 16f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#FBBF24"))
             })
-            addView(makeGoldActionBtn("← Menu", "#5C321B", "#3B1E0E", "#C89D66", 13.5f) {
+            addView(makeGoldActionBtn("←", "#5C321B", "#3B1E0E", "#C89D66", 15f) {
                 showMainMenu(null)
             })
         }
@@ -870,7 +766,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             topRow.addView(TextView(this).apply {
-                text = "${spec.name}   •   Tempo de Jogada: ${prog.turnDurationSeconds()}s"
+                text = spec.name
                 textSize = 16.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.WHITE)
@@ -965,10 +861,10 @@ class MainActivity : AppCompatActivity() {
             context = this,
             wallet = wallet,
             onOpenSettings = { onSettingsUpdated ->
-                showSettingsModal(onChanged = onSettingsUpdated)
+                showSettingsModal(inGame = true, onChanged = onSettingsUpdated)
             },
-            onExitToMenu = { summaryMsg ->
-                showMainMenu(summaryMsg)
+            onExitToMenu = { _ ->
+                showMainMenu(null)
             }
         )
         activeTableView = view

@@ -422,14 +422,33 @@ code{color:#34d399;font-size:16px}</style></head>
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const srv = createArenaServer();
-  srv.listen(PORT, '0.0.0.0', () => {
+  let currentPort = PORT;
+
+  const startListening = (portToTry: number) => {
+    srv.listen(portToTry, '0.0.0.0');
+  };
+
+  srv.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE' && currentPort < PORT + 10) {
+      console.warn(`Porta ${currentPort} já está em uso. Tentando porta ${currentPort + 1}...`);
+      currentPort++;
+      startListening(currentPort);
+      return;
+    }
+    console.error('Erro ao iniciar servidor 1v1:', err.message);
+    process.exit(1);
+  });
+
+  srv.on('listening', () => {
     const ips = getLocalWifiIps();
     console.log('========================================================');
     console.log('  SINUCA ARENA — Servidor Autoritativo Anti-Cheat 1v1');
-    console.log(`  Painel local: http://localhost:${PORT}`);
+    console.log(`  Painel local: http://localhost:${currentPort}`);
     for (const ip of ips) {
-      console.log(`  URL para colocar no Celular (Wi-Fi): ws://${ip}:${PORT}/ws`);
+      console.log(`  URL para colocar no Celular (Wi-Fi): ws://${ip}:${currentPort}/ws`);
     }
     console.log('========================================================');
   });
+
+  startListening(currentPort);
 }

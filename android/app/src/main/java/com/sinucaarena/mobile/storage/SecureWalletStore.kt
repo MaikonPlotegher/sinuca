@@ -36,7 +36,7 @@ class SecureWalletStore(context: Context) {
     var aimSensitivity: Float = 1.0f // 0.25f .. 2.0f
         private set
 
-    var powerBarOnRight: Boolean = true
+    var powerBarOnRight: Boolean = false
         private set
 
     var soundEnabled: Boolean = true
@@ -55,7 +55,7 @@ class SecureWalletStore(context: Context) {
         serverUrl = prefs.getString("server_url", "ws://10.0.2.2:3456/ws") ?: "ws://10.0.2.2:3456/ws"
         tapToAim = prefs.getBoolean("cfg_tap_to_aim", true)
         aimSensitivity = prefs.getFloat("cfg_aim_sens", 1.0f).coerceIn(0.25f, 2.0f)
-        powerBarOnRight = prefs.getBoolean("cfg_power_right", true)
+        powerBarOnRight = prefs.getBoolean("cfg_power_right", false)
         soundEnabled = prefs.getBoolean("cfg_sound", true)
         vibrationEnabled = prefs.getBoolean("cfg_vibrate", true)
     }

@@ -106,7 +106,6 @@ class PoolTableView(
     private var waitingForServerShotResult: Boolean = false
 
     // Regiões táteis da tela
-    private val homeBtnRect = RectF()
     private val settingsBtnRect = RectF()
     private val spinBtnCenter = floatArrayOf(0f, 0f, 0f)
     private val powerTrackRect = RectF()
@@ -115,9 +114,11 @@ class PoolTableView(
     private var tableScale: Float = 1f
 
     // Gestos
-    private enum class TouchTarget { NONE, HOME_BTN, SETTINGS_BTN, SPIN_PAD, POWER_TRACK, DRAG_CUE_BALL, TABLE_AIM }
+    private enum class TouchTarget { NONE, SETTINGS_BTN, SPIN_PAD, POWER_TRACK, DRAG_CUE_BALL, TABLE_AIM }
     private var activeTouch: TouchTarget = TouchTarget.NONE
-    private var powerTouchStartY: Float = 0f
+    private var touchDownX: Float = 0f
+    private var touchDownY: Float = 0f
+    private var aimDragged: Boolean = false
     private var lastTouchAngleToCue: Float = 0f
     private var lastAimSentMs: Long = 0L
 
@@ -409,41 +410,42 @@ class PoolTableView(
 
     private fun computeLayoutRects(w: Float, h: Float) {
         if (w <= 0f || h <= 0f) return
-        val sideW = max(86f, w * 0.088f)
-        val bottomH = max(76f, h * 0.165f)
-        val topMargin = max(10f, h * 0.022f)
+        val sideW = max(72f, w * 0.072f)
+        val bottomH = max(72f, h * 0.16f)
+        val topMargin = max(10f, h * 0.024f)
 
         val powerRight = wallet.powerBarOnRight
-        val navSideLeft = if (powerRight) 12f else (w - sideW + 6f)
-        val navBtnSize = min(sideW - 18f, (h - bottomH) * 0.23f)
 
-        homeBtnRect.set(navSideLeft, topMargin + 4f, navSideLeft + navBtnSize, topMargin + 4f + navBtnSize)
-        settingsBtnRect.set(
-            navSideLeft,
-            homeBtnRect.bottom + 12f,
-            navSideLeft + navBtnSize,
-            homeBtnRect.bottom + 12f + navBtnSize
-        )
-
-        val spinR = navBtnSize * 0.46f
-        spinBtnCenter[0] = homeBtnRect.centerX()
-        spinBtnCenter[1] = settingsBtnRect.bottom + 24f + spinR
-        spinBtnCenter[2] = spinR
-
-        val trackLeft = if (powerRight) (w - sideW + 10f) else 12f
-        val trackRight = if (powerRight) (w - 12f) else (sideW - 10f)
-        powerTrackRect.set(trackLeft, topMargin + 4f, trackRight, h - 14f)
-
-        bottomBarRect.set(sideW + 6f, h - bottomH, w - sideW - 6f, h)
-
-        val availW = w - sideW * 2f - 16f
-        val availH = h - bottomH - topMargin - 10f
+        // Mesa centralizada com folga limpa nas laterais
+        val availW = w - sideW * 2f - 14f
+        val availH = h - bottomH - topMargin - 8f
         tableScale = min(availW / 1000f, availH / 500f)
         val drawW = 1000f * tableScale
         val drawH = 500f * tableScale
-        val tLeft = sideW + 8f + (availW - drawW) * 0.5f
+        val tLeft = sideW + 7f + (availW - drawW) * 0.5f
         val tTop = topMargin + (availH - drawH) * 0.5f
         tableOuterRect.set(tLeft, tTop, tLeft + drawW, tTop + drawH)
+
+        // Barra de força mais compacta (menor largura e altura) no lado esquerdo por padrão
+        val barW = min(56f, sideW - 14f)
+        val barH = drawH * 0.72f
+        val barCenterY = tableOuterRect.centerY()
+        val barLeft = if (powerRight) (w - barW - 12f) else 12f
+        powerTrackRect.set(barLeft, barCenterY - barH * 0.5f, barLeft + barW, barCenterY + barH * 0.5f)
+
+        // Apenas 1 botão de Configurações (canto superior oposto à barra de força)
+        val cfgSize = min(54f, sideW - 14f)
+        val cfgLeft = if (powerRight) 12f else (w - cfgSize - 12f)
+        settingsBtnRect.set(cfgLeft, topMargin + 4f, cfgLeft + cfgSize, topMargin + 4f + cfgSize)
+
+        // Seletor de Efeito no canto inferior direito
+        val spinR = min(30f, sideW * 0.40f)
+        spinBtnCenter[0] = w - spinR - 14f
+        spinBtnCenter[1] = h - spinR - 14f
+        spinBtnCenter[2] = spinR
+
+        // Barra inferior reservando espaço à direita para o Efeito
+        bottomBarRect.set(sideW + 6f, h - bottomH, w - max(sideW, spinR * 2f + 26f) - 4f, h)
     }
 
     private fun tableToScreenX(tx: Float): Float = tableOuterRect.left + tx * tableScale
@@ -682,17 +684,18 @@ class PoolTableView(
         playClackSound(130)
     }
 
+    private fun computePowerFromTrackY(y: Float): Float {
+        val innerT = powerTrackRect.top + 22f
+        val innerB = powerTrackRect.bottom - 10f
+        return ((y - innerT) / (innerB - innerT).coerceAtLeast(1f)).coerceIn(0f, 1f)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val x = event.x
         val y = event.y
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (homeBtnRect.contains(x, y)) {
-                    activeTouch = TouchTarget.HOME_BTN
-                    invalidate()
-                    return true
-                }
                 if (settingsBtnRect.contains(x, y)) {
                     activeTouch = TouchTarget.SETTINGS_BTN
                     invalidate()
@@ -700,17 +703,16 @@ class PoolTableView(
                 }
                 if (!canLocalHumanAct()) return true
 
-                // Barra de puxar o taco (inicia em 0% onde o dedo encostou, puxa para baixo!)
+                // Barra de força compacta: puxar até o final = 100% da força atual do taco
                 if (powerTrackRect.contains(x, y)) {
                     activeTouch = TouchTarget.POWER_TRACK
-                    powerTouchStartY = y
-                    pullPower01 = 0f
+                    pullPower01 = computePowerFromTrackY(y)
                     invalidate()
                     return true
                 }
 
-                // Seletor de efeito
-                if (hypot(x - spinBtnCenter[0], y - spinBtnCenter[1]) <= spinBtnCenter[2] * 1.35f) {
+                // Seletor de efeito no canto inferior direito
+                if (hypot(x - spinBtnCenter[0], y - spinBtnCenter[1]) <= spinBtnCenter[2] * 1.4f) {
                     activeTouch = TouchTarget.SPIN_PAD
                     updateSpinFromTouch(x, y)
                     invalidate()
@@ -727,18 +729,15 @@ class PoolTableView(
                     }
                 }
 
-                // Mira na mesa (suporta Clicar para Mirar + Arrastar com Sensibilidade!)
+                // Mira na mesa: NÃO pula ao encostar! Toque rápido (sem arrastar) mira no ACTION_UP; arrastar gira suave.
                 if (ballsBuf[4] > 0.5f && tableOuterRect.contains(x, y)) {
                     activeTouch = TouchTarget.TABLE_AIM
+                    touchDownX = x
+                    touchDownY = y
+                    aimDragged = false
                     val cueSx = tableToScreenX(ballsBuf[0])
                     val cueSy = tableToScreenY(ballsBuf[1])
-                    val touchedAngle = atan2(y - cueSy, x - cueSx)
-                    if (wallet.tapToAim && hypot(x - cueSx, y - cueSy) > 22f) {
-                        aimAngleRad = touchedAngle
-                        notifyOnlineAimThrottled()
-                    }
-                    lastTouchAngleToCue = touchedAngle
-                    invalidate()
+                    lastTouchAngleToCue = atan2(y - cueSy, x - cueSx)
                 }
                 return true
             }
@@ -746,8 +745,7 @@ class PoolTableView(
             MotionEvent.ACTION_MOVE -> {
                 when (activeTouch) {
                     TouchTarget.POWER_TRACK -> {
-                        val maxPullRange = (powerTrackRect.height() * 0.62f).coerceAtLeast(120f)
-                        pullPower01 = ((y - powerTouchStartY) / maxPullRange).coerceIn(0f, 1f)
+                        pullPower01 = computePowerFromTrackY(y)
                     }
                     TouchTarget.SPIN_PAD -> {
                         updateSpinFromTouch(x, y)
@@ -764,16 +762,21 @@ class PoolTableView(
                         }
                     }
                     TouchTarget.TABLE_AIM -> {
-                        val cueSx = tableToScreenX(ballsBuf[0])
-                        val cueSy = tableToScreenY(ballsBuf[1])
-                        if (hypot(x - cueSx, y - cueSy) > 16f) {
-                            val curAng = atan2(y - cueSy, x - cueSx)
-                            var delta = curAng - lastTouchAngleToCue
-                            while (delta > Math.PI) delta -= (Math.PI * 2).toFloat()
-                            while (delta < -Math.PI) delta += (Math.PI * 2).toFloat()
-                            aimAngleRad += delta * wallet.aimSensitivity
-                            lastTouchAngleToCue = curAng
-                            notifyOnlineAimThrottled()
+                        if (!aimDragged && hypot(x - touchDownX, y - touchDownY) > 16f) {
+                            aimDragged = true
+                        }
+                        if (aimDragged) {
+                            val cueSx = tableToScreenX(ballsBuf[0])
+                            val cueSy = tableToScreenY(ballsBuf[1])
+                            if (hypot(x - cueSx, y - cueSy) > 16f) {
+                                val curAng = atan2(y - cueSy, x - cueSx)
+                                var delta = curAng - lastTouchAngleToCue
+                                while (delta > Math.PI) delta -= (Math.PI * 2).toFloat()
+                                while (delta < -Math.PI) delta += (Math.PI * 2).toFloat()
+                                aimAngleRad += delta * wallet.aimSensitivity
+                                lastTouchAngleToCue = curAng
+                                notifyOnlineAimThrottled()
+                            }
                         }
                     }
                     else -> {}
@@ -784,19 +787,24 @@ class PoolTableView(
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 when (activeTouch) {
-                    TouchTarget.HOME_BTN -> {
-                        if (homeBtnRect.contains(x, y)) {
-                            cleanup()
-                            onExitToMenu(null)
-                        }
-                    }
                     TouchTarget.SETTINGS_BTN -> {
                         if (settingsBtnRect.contains(x, y)) {
                             onOpenSettings { refreshFromSettings() }
                         }
                     }
+                    TouchTarget.TABLE_AIM -> {
+                        // Toque rápido (sem manter pressionado arrastando): aponta direto para onde tocou!
+                        if (!aimDragged && wallet.tapToAim && ballsBuf[4] > 0.5f) {
+                            val cueSx = tableToScreenX(ballsBuf[0])
+                            val cueSy = tableToScreenY(ballsBuf[1])
+                            if (hypot(x - cueSx, y - cueSy) > 18f) {
+                                aimAngleRad = atan2(y - cueSy, x - cueSx)
+                                notifyOnlineAimThrottled()
+                            }
+                        }
+                    }
                     TouchTarget.POWER_TRACK -> {
-                        if (pullPower01 >= 0.045f) {
+                        if (pullPower01 >= 0.05f) {
                             fireLocalPlayerShot(pullPower01)
                         } else {
                             pullPower01 = 0f
@@ -890,46 +898,25 @@ class PoolTableView(
     }
 
     private fun drawNavAndSpinButtons(canvas: Canvas) {
-        // Botão Home (ícone de casa desenhado em vetor)
-        drawWoodBox(canvas, homeBtnRect, 12f)
-        val hx = homeBtnRect.centerX()
-        val hy = homeBtnRect.centerY() - 6f
-        val hs = homeBtnRect.width() * 0.24f
-        strokePaint.color = Color.parseColor("#EDE0D4")
-        strokePaint.strokeWidth = 3.2f
-        reusablePath.reset()
-        reusablePath.moveTo(hx - hs, hy)
-        reusablePath.lineTo(hx, hy - hs * 0.9f)
-        reusablePath.lineTo(hx + hs, hy)
-        canvas.drawPath(reusablePath, strokePaint)
-        canvas.drawRect(hx - hs * 0.68f, hy, hx + hs * 0.68f, hy + hs * 0.85f, strokePaint)
-
-        textPaint.color = Color.parseColor("#EDE0D4")
-        textPaint.textSize = homeBtnRect.height() * 0.17f
-        textPaint.isFakeBoldText = true
-        textPaint.textAlign = Paint.Align.CENTER
-        canvas.drawText("Menu", hx, homeBtnRect.bottom - 8f, textPaint)
-
-        // Botão Settings (ícone de engrenagem desenhado em vetor)
+        // Apenas 1 botão limpo de Configurações (ícone de engrenagem)
         drawWoodBox(canvas, settingsBtnRect, 12f)
         val gx = settingsBtnRect.centerX()
-        val gy = settingsBtnRect.centerY() - 6f
-        val gr = settingsBtnRect.width() * 0.18f
+        val gy = settingsBtnRect.centerY()
+        val gr = settingsBtnRect.width() * 0.24f
         strokePaint.color = Color.parseColor("#EDE0D4")
-        strokePaint.strokeWidth = 3.2f
+        strokePaint.strokeWidth = 3f
         canvas.drawCircle(gx, gy, gr, strokePaint)
         canvas.drawCircle(gx, gy, gr * 0.42f, strokePaint)
         for (k in 0 until 8) {
             val a = (k * Math.PI / 4.0).toFloat()
             canvas.drawLine(
                 gx + cos(a) * gr * 1.02f, gy + sin(a) * gr * 1.02f,
-                gx + cos(a) * gr * 1.36f, gy + sin(a) * gr * 1.36f,
+                gx + cos(a) * gr * 1.38f, gy + sin(a) * gr * 1.38f,
                 strokePaint
             )
         }
-        canvas.drawText("Config", gx, settingsBtnRect.bottom - 8f, textPaint)
 
-        // Seletor 2D de Efeito na Bola Branca
+        // Seletor 2D de Efeito no canto inferior direito
         val sx = spinBtnCenter[0]
         val sy = spinBtnCenter[1]
         val sr = spinBtnCenter[2]
@@ -951,11 +938,7 @@ class PoolTableView(
         canvas.drawLine(sx, sy - sr + 5f, sx, sy + sr - 5f, strokePaint)
 
         fillPaint.color = Color.parseColor("#DC2626")
-        canvas.drawCircle(sx + spinX * sr * 0.72f, sy - spinY * sr * 0.72f, sr * 0.2f, fillPaint)
-
-        textPaint.textSize = homeBtnRect.height() * 0.15f
-        textPaint.color = Color.parseColor("#D6C3B3")
-        canvas.drawText("Efeito", sx, sy + sr + 16f, textPaint)
+        canvas.drawCircle(sx + spinX * sr * 0.72f, sy - spinY * sr * 0.72f, sr * 0.22f, fillPaint)
     }
 
     private fun drawRealisticPoolTable(canvas: Canvas) {
@@ -1235,15 +1218,15 @@ class PoolTableView(
     }
 
     private fun drawCuePowerTrack(canvas: Canvas) {
-        drawWoodBox(canvas, powerTrackRect, 12f, "#7C5841")
+        drawWoodBox(canvas, powerTrackRect, 10f, "#7C5841")
 
-        val pad = 8f
+        val pad = 6f
         val innerL = powerTrackRect.left + pad
         val innerR = powerTrackRect.right - pad
-        val innerT = powerTrackRect.top + 28f
-        val innerB = powerTrackRect.bottom - 12f
+        val innerT = powerTrackRect.top + 22f
+        val innerB = powerTrackRect.bottom - 10f
         val segCount = 10
-        val segGap = 4f
+        val segGap = 3f
         val segH = (innerB - innerT - segGap * (segCount - 1)) / segCount
 
         val segColors = intArrayOf(
@@ -1264,36 +1247,34 @@ class PoolTableView(
             val top = innerT + i * (segH + segGap)
             val r = RectF(innerL, top, innerR, top + segH)
             fillPaint.color = segColors[i]
-            fillPaint.alpha = if (i < activeSegs) 245 else 105
-            canvas.drawRoundRect(r, 4f, 4f, fillPaint)
+            fillPaint.alpha = if (i < activeSegs) 245 else 95
+            canvas.drawRoundRect(r, 3f, 3f, fillPaint)
         }
         fillPaint.alpha = 255
 
-        // Taco vertical deslizante dentro da caixa de força (igual à referência!)
-        val slideOffset = pullPower01 * (innerB - innerT) * 0.52f
+        // Taco compacto acompanhando a força até 100% no fundo da barra
         val stickX = powerTrackRect.centerX()
-        val tipY = innerT + 8f + slideOffset
-        val buttY = tipY + (innerB - innerT) * 0.88f
+        val tipY = innerT + 4f + pullPower01 * (innerB - innerT - 12f)
+        val buttY = min(tipY + (innerB - innerT) * 0.85f, powerTrackRect.bottom - 4f)
 
         strokePaint.strokeCap = Paint.Cap.ROUND
-        strokePaint.strokeWidth = 9f
+        strokePaint.strokeWidth = 7f
         strokePaint.shader = LinearGradient(
             stickX, tipY, stickX, buttY,
             Color.parseColor("#F3DEC0"), cueSpec.primaryColor, Shader.TileMode.CLAMP
         )
-        canvas.drawLine(stickX, tipY, stickX, min(buttY, powerTrackRect.bottom - 4f), strokePaint)
+        canvas.drawLine(stickX, tipY, stickX, buttY, strokePaint)
         strokePaint.shader = null
 
-        // Ponteira azul do taco vertical
         fillPaint.color = Color.parseColor("#38BDF8")
-        canvas.drawCircle(stickX, tipY, 4.5f, fillPaint)
+        canvas.drawCircle(stickX, tipY, 3.8f, fillPaint)
 
         textPaint.textAlign = Paint.Align.CENTER
-        textPaint.textSize = 13f
+        textPaint.textSize = 11f
         textPaint.isFakeBoldText = true
         textPaint.color = Color.parseColor("#EDE0D4")
-        val pctText = if (pullPower01 > 0.03f) "${(pullPower01 * 100).toInt()}%" else "PUXAR"
-        canvas.drawText(pctText, stickX, powerTrackRect.top + 19f, textPaint)
+        val pctText = if (pullPower01 >= 0.05f) "${(pullPower01 * 100).toInt()}%" else "FORÇA"
+        canvas.drawText(pctText, stickX, powerTrackRect.top + 15f, textPaint)
     }
 
     private fun drawBottomHudAndCentralClock(canvas: Canvas) {
