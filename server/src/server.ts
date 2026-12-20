@@ -84,11 +84,13 @@ function getOrCreateAuthoritativeProfile(
     }
     return existing;
   }
-  // Novo jogador começa com saldo controlado pelo servidor (200 moedas padrão)
+  const safeStartCoins = Number.isFinite(initialClientCoins)
+    ? Math.max(50, Math.min(50000, Math.round(initialClientCoins)))
+    : 200;
   const created: PlayerProfile = {
     playerId,
     playerName: playerName || 'Jogador',
-    coins: 200,
+    coins: safeStartCoins,
     maxAllowedForce: 10,
     maxAllowedSpin: 10,
     maxAllowedTempo: 10,

@@ -29,10 +29,10 @@ const PLAY_MAX_X = TABLE_W - 48;
 const PLAY_MIN_Y = 48;
 const PLAY_MAX_Y = TABLE_H - 48;
 const BALL_R = 13.8;
-const ROLL_FRICTION = 135.0;
-const SLIDE_DRAG = 0.14;
-const E_BALL = 0.96;
-const E_WALL = 0.82;
+const ROLL_FRICTION = 98.0;
+const SLIDE_DRAG = 0.09;
+const E_BALL = 0.965;
+const E_WALL = 0.83;
 
 const POCKETS = [
   { x: PLAY_MIN_X - 4, y: PLAY_MIN_Y - 4, r: 21.0, mouth: 38.0 },
@@ -174,10 +174,10 @@ export function simulateAndJudgeShot(
   const fLvl = clamp(Math.round(forceLevel), 1, 10);
   const sLvl = clamp(Math.round(spinLevel), 1, 10);
 
-  const maxSpeed = 880 + fLvl * 85;
-  const maxSpinCap = 0.25 + sLvl * 0.075;
-  const p = clamp(rawPower01, 0.04, 1.0);
-  const speed = (0.12 + 0.88 * Math.pow(p, 1.15)) * maxSpeed;
+  const maxSpeed = 1040 + fLvl * 95;
+  const maxSpinCap = 0.30 + sLvl * 0.075;
+  const p = clamp(rawPower01, 0.03, 1.0);
+  const speed = (0.09 + 0.91 * Math.pow(p, 1.22)) * maxSpeed;
 
   const cue = board.balls[0];
   cue.vx = Math.cos(angleRad) * speed;

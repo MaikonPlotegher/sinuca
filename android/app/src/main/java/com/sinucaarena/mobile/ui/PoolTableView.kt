@@ -9,13 +9,12 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
-import android.media.AudioManager
-import android.media.ToneGenerator
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.MotionEvent
 import android.view.View
+import com.sinucaarena.mobile.audio.BilliardSoundEngine
 import com.sinucaarena.mobile.engine.BotOpponent
 import com.sinucaarena.mobile.engine.EightBallRules
 import com.sinucaarena.mobile.engine.NativeBridge
@@ -38,6 +37,7 @@ import kotlin.math.sin
 class PoolTableView(
     context: Context,
     private val wallet: SecureWalletStore,
+    private val soundEngine: BilliardSoundEngine,
     private val onOpenSettings: (onChanged: () -> Unit) -> Unit,
     private val onExitToMenu: (summaryMessage: String?) -> Unit
 ) : View(context) {
@@ -95,10 +95,11 @@ class PoolTableView(
     // Jogadores e anúncios na tela
     private var playerNames = arrayOf("Jogador 1", "Jogador 2")
     private var localPlayerSlot: Int = 0
-    private var bannerText: String = ""
     private var groupSplashTitle: String = ""
     private var groupSplashSubtitle: String = ""
     private var groupSplashTimerSec: Float = 0f
+
+    // Tela de Resultado
     private var matchFinished: Boolean = false
     private var showResultOverlay: Boolean = false
     private var resultTitle: String = ""
@@ -127,7 +128,7 @@ class PoolTableView(
     private val fineWheelRect = RectF()
     private val tableOuterRect = RectF()
     private val bottomBarRect = RectF()
-    private var topStripH: Float = 48f
+    private var topStripH: Float = 62f
     private var tableScale: Float = 1f
 
     // Gestos
@@ -146,11 +147,6 @@ class PoolTableView(
     private var lastAimSentMs: Long = 0L
 
     private val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-    private val toneGen = try {
-        ToneGenerator(AudioManager.STREAM_MUSIC, 50)
-    } catch (_: Exception) {
-        null
-    }
 
     // Paints reutilizáveis
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -164,6 +160,9 @@ class PoolTableView(
     private val reusablePath = Path()
 
     fun refreshFromSettings() {
+        if (!wallet.soundEnabled) {
+            soundEngine.stopRollingSound()
+        }
         computeLayoutRects(width.toFloat(), height.toFloat())
         invalidate()
     }
@@ -189,6 +188,7 @@ class PoolTableView(
         pocketAnims.clear()
         waitingForOnlineOpponent = false
         waitingForServerShotResult = false
+        soundEngine.stopRollingSound()
         onlineClient?.disconnect()
         onlineClient = null
 
@@ -206,21 +206,17 @@ class PoolTableView(
                 timeAttackScore = 0
                 timeAttackBallsCleared = 0
                 timeAttackCombo = 0
-                playerNames = arrayOf(wallet.playerName, "Contra o Tempo")
-                bannerText = "Mate bolas antes do tempo acabar (+5s)"
+                playerNames = arrayOf(wallet.playerName, "Relógio")
             }
             GameMode.PASS_AND_PLAY -> {
                 playerNames = arrayOf("Jogador 1", "Jogador 2")
-                bannerText = "Vez de Jogador 1"
             }
             GameMode.ARENA_1V1_BOT -> {
                 playerNames = arrayOf(wallet.playerName, "Bot Mestre")
-                bannerText = "Sua vez!"
             }
             GameMode.ARENA_1V1_ONLINE -> {
-                playerNames = arrayOf(wallet.playerName, "Aguardando...")
+                playerNames = arrayOf(wallet.playerName, "Buscando...")
                 waitingForOnlineOpponent = true
-                bannerText = "Buscando oponente 1v1..."
                 connectOnlineMatch(onlineWsUrl ?: wallet.serverUrl)
             }
         }
@@ -283,7 +279,6 @@ class PoolTableView(
         when (type) {
             "waiting" -> {
                 waitingForOnlineOpponent = true
-                bannerText = json.optString("message", "Aguardando oponente 1v1...")
             }
             "wallet_sync" -> {
                 wallet.syncAuthoritativeCoins(json.optInt("coins", wallet.coins))
@@ -313,7 +308,6 @@ class PoolTableView(
                     inHand = true,
                     opening = true
                 )
-                bannerText = "Vez de ${playerNames[rules.currentPlayer]}"
             }
             "opponent_aim" -> {
                 if (rules.currentPlayer != localPlayerSlot && !ballsMoving) {
@@ -339,12 +333,14 @@ class PoolTableView(
                 aimAngleRad = angle
                 NativeBridge.nativeShoot(angle, power, sx, sy, fLvl, sLvl)
                 ballsMoving = true
+                soundEngine.playCueStrike(wallet.soundEnabled, power)
                 hapticTick(18)
             }
             "turn_state" -> {
                 val prevP0 = rules.playerGroups[0]
                 ballsMoving = false
                 waitingForServerShotResult = false
+                soundEngine.stopRollingSound()
                 json.optJSONArray("balls")?.let { arr ->
                     OnlineMatchClient.jsonArrayToBallsBuffer(arr, ballsBuf)
                     NativeBridge.nativeSetBallsState(ballsBuf)
@@ -365,10 +361,10 @@ class PoolTableView(
                 turnDurationSec = json.optDouble("turnSeconds", 30.0).toFloat()
                 turnTimeLeftSec = turnDurationSec
                 lastCountdownBeepSec = -1
-                bannerText = json.optString("banner", "")
             }
             "match_over" -> {
                 ballsMoving = false
+                soundEngine.stopRollingSound()
                 matchFinished = true
                 val winnerSlot = json.optInt("winnerSlot", 0).coerceIn(0, 1)
                 if (json.has("yourCoins")) {
@@ -383,6 +379,7 @@ class PoolTableView(
                 )
             }
             "error" -> {
+                soundEngine.stopRollingSound()
                 onlineClient?.disconnect()
                 onExitToMenu(null)
             }
@@ -393,12 +390,13 @@ class PoolTableView(
     private fun showGroupDefinedSplash(p0Group: BallGroup, p1Group: BallGroup) {
         val c0 = if (p0Group == BallGroup.SOLIDS) "VERMELHAS" else "AMARELAS"
         val c1 = if (p1Group == BallGroup.SOLIDS) "VERMELHAS" else "AMARELAS"
-        groupSplashTitle = "CORES DEFINIDAS!"
+        groupSplashTitle = "CORES DEFINIDAS"
         groupSplashSubtitle = "${playerNames[0]}: $c0   •   ${playerNames[1]}: $c1"
         groupSplashTimerSec = 2.6f
     }
 
     private fun openResultOverlay(title: String, subtitle: String, winnerSlot: Int, potAmount: Int) {
+        soundEngine.stopRollingSound()
         spinOverlayOpen = false
         showResultOverlay = true
         resultTitle = title
@@ -440,6 +438,7 @@ class PoolTableView(
     }
 
     fun cleanup() {
+        soundEngine.stopRollingSound()
         onlineClient?.disconnect()
         onlineClient = null
     }
@@ -457,31 +456,13 @@ class PoolTableView(
         }
     }
 
-    private fun playClackSound(impact: Int) {
-        if (!wallet.soundEnabled || impact < 38) return
-        try {
-            val tone = if (impact >= 200) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_BEEP
-            toneGen?.startTone(tone, 26)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun playCountdownWarningTick() {
-        if (wallet.soundEnabled) {
-            try {
-                toneGen?.startTone(ToneGenerator.TONE_PROP_BEEP2, 95)
-            } catch (_: Exception) {
-            }
-        }
-        hapticTick(18)
-    }
-
     private fun checkThreeSecondWarning(remainingSec: Float) {
         val secInt = ceil(remainingSec.toDouble()).toInt()
         if (secInt in 1..3) {
             if (secInt != lastCountdownBeepSec) {
                 lastCountdownBeepSec = secInt
-                playCountdownWarningTick()
+                soundEngine.playCountdownTick(wallet.soundEnabled)
+                hapticTick(16)
             }
         } else if (secInt > 3) {
             lastCountdownBeepSec = -1
@@ -495,35 +476,34 @@ class PoolTableView(
 
     private fun computeLayoutRects(w: Float, h: Float) {
         if (w <= 0f || h <= 0f) return
-        // Margens seguras em volta de toda a tela (longe das bordas/cantos arredondados do celular)
         val safeX = max(24f, w * 0.024f)
         val safeY = max(14f, h * 0.022f)
-        topStripH = max(56f, h * 0.10f)
-        val bottomH = max(56f, h * 0.122f)
+        topStripH = max(64f, h * 0.118f)
+        val bottomH = max(58f, h * 0.125f)
         val powerRight = wallet.powerBarOnRight
 
-        // Botões maiores no topo com margem confortável
-        val cfgSize = min(50f, topStripH - 8f)
+        // Botões de Config e Efeito AUMENTADOS com margem limpa
+        val cfgSize = min(60f, topStripH - 6f)
         val cfgTop = safeY
         val cfgLeft = if (powerRight) safeX else (w - safeX - cfgSize)
         settingsBtnRect.set(cfgLeft, cfgTop, cfgLeft + cfgSize, cfgTop + cfgSize)
 
-        val spinR = cfgSize * 0.58f
+        val spinR = cfgSize * 0.60f
         val spinCx = if (powerRight) {
-            settingsBtnRect.right + spinR + 16f
+            settingsBtnRect.right + spinR + 18f
         } else {
-            settingsBtnRect.left - spinR - 16f
+            settingsBtnRect.left - spinR - 18f
         }
         spinBtnCenter[0] = spinCx
         spinBtnCenter[1] = settingsBtnRect.centerY()
         spinBtnCenter[2] = spinR
 
-        // Controles laterais maiores com margem segura das bordas
+        // Controles laterais
         val barW = max(54f, w * 0.052f)
         val wheelW = max(48f, w * 0.046f)
         val sideSpan = max(barW, wheelW) + safeX + 12f
 
-        // Mesa aumentada aproveitando melhor a altura entre o topo e a barra compacta inferior
+        // Mesa centralizada
         val availW = w - sideSpan * 2f
         val availH = h - (safeY + cfgSize + 6f) - (bottomH + safeY + 4f)
         tableScale = min(availW / 1000f, availH / 500f)
@@ -544,8 +524,9 @@ class PoolTableView(
 
         bottomBarRect.set(safeX, h - safeY - bottomH, w - safeX, h - safeY)
 
-        val modalW = min(w * 0.44f, 360f)
-        val modalH = min(h * 0.72f, 340f)
+        // Aba central de Efeito
+        val modalW = min(w * 0.46f, 380f)
+        val modalH = min(h * 0.76f, 360f)
         spinModalRect.set(
             w * 0.5f - modalW * 0.5f,
             h * 0.5f - modalH * 0.5f,
@@ -554,38 +535,38 @@ class PoolTableView(
         )
         val bigSpinR = min(modalW * 0.34f, modalH * 0.33f)
         spinModalBallCenter[0] = spinModalRect.centerX()
-        spinModalBallCenter[1] = spinModalRect.centerY() - 8f
+        spinModalBallCenter[1] = spinModalRect.centerY() - 6f
         spinModalBallCenter[2] = bigSpinR
 
         spinModalResetRect.set(
-            spinModalRect.centerX() - 62f,
-            spinModalRect.bottom - 44f,
-            spinModalRect.centerX() + 62f,
+            spinModalRect.centerX() - 66f,
+            spinModalRect.bottom - 46f,
+            spinModalRect.centerX() + 66f,
             spinModalRect.bottom - 12f
         )
 
-        // Modal da Tela de Fim de Partida (2 Perfis + Aposta no Meio + Botões Revanche e Menu)
-        val resW = min(w * 0.72f, 640f)
-        val resH = min(h * 0.78f, 360f)
+        // Tela de Resultado AUMENTADA (ampla e imponente)
+        val resW = min(w * 0.85f, 790f)
+        val resH = min(h * 0.86f, 440f)
         resultModalRect.set(
             w * 0.5f - resW * 0.5f,
             h * 0.5f - resH * 0.5f,
             w * 0.5f + resW * 0.5f,
             h * 0.5f + resH * 0.5f
         )
-        val btnW = min(resW * 0.38f, 210f)
-        val btnH = 48f
-        val btnTop = resultModalRect.bottom - btnH - 18f
+        val btnW = min(resW * 0.38f, 240f)
+        val btnH = 54f
+        val btnTop = resultModalRect.bottom - btnH - 22f
         resultRematchBtnRect.set(
-            resultModalRect.centerX() - btnW - 12f,
+            resultModalRect.centerX() - btnW - 14f,
             btnTop,
-            resultModalRect.centerX() - 12f,
+            resultModalRect.centerX() - 14f,
             btnTop + btnH
         )
         resultMenuBtnRect.set(
-            resultModalRect.centerX() + 12f,
+            resultModalRect.centerX() + 14f,
             btnTop,
-            resultModalRect.centerX() + btnW + 12f,
+            resultModalRect.centerX() + btnW + 14f,
             btnTop + btnH
         )
     }
@@ -648,7 +629,7 @@ class PoolTableView(
                 }
                 if (landed > lastCoinClinkCount) {
                     lastCoinClinkCount = landed
-                    playClackSound(210)
+                    soundEngine.playCoinClink(wallet.soundEnabled)
                     hapticTick(10)
                 }
             }
@@ -660,15 +641,29 @@ class PoolTableView(
         if (ballsMoving) {
             val stepMask = NativeBridge.nativeStepPhysics(dt)
             val stillMoving = (stepMask and 1) != 0
-            val peakImpact = (stepMask ushr 8) and 0xff
-            if (peakImpact > 42) {
-                playClackSound(peakImpact)
+            val ballHit = (stepMask ushr 1) and 0xff
+            val railHit = (stepMask ushr 9) and 0xff
+            val pocketedNow = ((stepMask ushr 17) and 1) != 0
+            val maxSpeed = ((stepMask ushr 18) and 0xfff).toFloat()
+
+            if (ballHit > 10) {
+                soundEngine.playBallCollision(wallet.soundEnabled, ballHit / 255f)
             }
+            if (railHit > 12) {
+                soundEngine.playRailBounce(wallet.soundEnabled, railHit / 255f)
+            }
+            if (pocketedNow) {
+                soundEngine.playPocketDrop(wallet.soundEnabled)
+                hapticTick(16)
+            }
+            soundEngine.updateRollingSound(wallet.soundEnabled, if (stillMoving) maxSpeed else 0f)
+
             NativeBridge.nativeGetBallsState(ballsBuf)
             detectAndSpawnPocketAnimations()
 
             if (!stillMoving && pocketAnims.isEmpty()) {
                 ballsMoving = false
+                soundEngine.stopRollingSound()
                 if (mode != GameMode.ARENA_1V1_ONLINE) {
                     onLocalShotStopped()
                 }
@@ -703,8 +698,7 @@ class PoolTableView(
             if (mode == GameMode.ARENA_1V1_ONLINE) {
                 turnTimeLeftSec = 0f
             } else {
-                val res = rules.onTurnTimeout(playerNames)
-                bannerText = res.statusBanner
+                rules.onTurnTimeout(playerNames)
                 spinOverlayOpen = false
                 if (ballsBuf[4] < 0.5f) {
                     NativeBridge.nativeRespawnCueBall()
@@ -757,6 +751,7 @@ class PoolTableView(
         aimAngleRad = plan.angleRad
         NativeBridge.nativeShoot(plan.angleRad, plan.power01, plan.spinX, plan.spinY, 5, 5)
         ballsMoving = true
+        soundEngine.playCueStrike(wallet.soundEnabled, plan.power01)
         hapticTick(15)
     }
 
@@ -777,7 +772,6 @@ class PoolTableView(
                 syncPrevBallSnapshots()
                 timeAttackCombo = 0
                 timeAttackLeftSec = (timeAttackLeftSec - 5f).coerceAtLeast(1f)
-                bannerText = "Branca caiu! -5s"
             } else if (pottedCount > 0) {
                 timeAttackCombo++
                 val bonusSec = pottedCount * 5
@@ -785,10 +779,8 @@ class PoolTableView(
                 timeAttackBallsCleared += pottedCount
                 timeAttackScore += gainedScore
                 timeAttackLeftSec += bonusSec
-                bannerText = "+${bonusSec}s! Combo x$timeAttackCombo"
             } else {
                 timeAttackCombo = 0
-                bannerText = ""
             }
 
             var remainingColored = 0
@@ -801,7 +793,6 @@ class PoolTableView(
                 syncPrevBallSnapshots()
                 timeAttackLeftSec += 15f
                 timeAttackScore += 500
-                bannerText = "MESA LIMPA! +15s Bônus!"
             }
             return
         }
@@ -813,7 +804,6 @@ class PoolTableView(
         }
 
         val res = rules.evaluateShot(firstHit, pottedMask, ballsBuf, playerNames)
-        bannerText = res.statusBanner
         spinX = 0f
         spinY = 0f
 
@@ -870,8 +860,8 @@ class PoolTableView(
         cueStrikeAnim = 1f
         pullPower01 = 0f
         ballsMoving = true
+        soundEngine.playCueStrike(wallet.soundEnabled, clampedP)
         hapticTick(22)
-        playClackSound(130)
     }
 
     private fun computePowerFromTrackY(y: Float): Float {
@@ -897,7 +887,6 @@ class PoolTableView(
         val x = event.x
         val y = event.y
 
-        // Tela de Fim de Partida: botões Revanche e Voltar ao Menu
         if (showResultOverlay) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -925,7 +914,6 @@ class PoolTableView(
             return true
         }
 
-        // Se a aba central de Efeito estiver aberta, capturar os toques nela e fechar ao clicar fora!
         if (spinOverlayOpen) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -1118,16 +1106,21 @@ class PoolTableView(
 
         updateSimulation(dt)
 
-        // 1. Fundo de salão amadeirado
-        canvas.drawColor(Color.parseColor("#261B16"))
+        // 1. Fundo moderno Midnight Arena com vinheta suave
+        fillPaint.shader = RadialGradient(
+            width * 0.5f, height * 0.48f, max(width, height) * 0.72f,
+            Color.parseColor("#131C2E"), Color.parseColor("#070B13"), Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fillPaint)
+        fillPaint.shader = null
 
-        // 2. Mesa realista
+        // 2. Mesa profissional estilo campeonato (ébano fosco + cantoneiras metálicas escovadas + feltro esmeralda-turquesa)
         drawRealisticPoolTable(canvas)
 
         // 3. Queda suave na caçapa
         drawPocketDropAnimations(canvas)
 
-        // 4. Mira contínua (branca ou vermelha se bola adversária) + Taco
+        // 4. Mira contínua + prévia real do efeito + Taco inteiro
         if (!ballsMoving && !waitingForOnlineOpponent && !matchFinished && ballsBuf[4] > 0.5f) {
             drawAimAndCueStick(canvas)
         }
@@ -1135,27 +1128,27 @@ class PoolTableView(
         // 5. Bolas ativas
         drawActiveBalls(canvas)
 
-        // 6. Faixa superior: Status central + Botão de Efeito ao lado do botão Config
+        // 6. Topo: Botões maiores de Efeito e Config
         drawTopStripControls(canvas)
 
-        // 7. Barra de Força compacta à esquerda e Roda de Mira Fina à direita
+        // 7. Laterais: Barra de Força e Roda de Mira
         drawCuePowerTrack(canvas)
         drawFineAimWheel(canvas)
 
-        // 8. Barra inferior: Perfis quadrados com Timer + Calhas + Aposta da Mesa no centro
+        // 8. Base: Perfis juntos ao centro ao lado da Aposta
         drawBottomHudAndBetPlaque(canvas)
 
-        // 9. Aviso animado ao definir Vermelhas/Amarelas
+        // 9. Aviso de definição de cores
         if (groupSplashTimerSec > 0f) {
             drawGroupDefinedOverlay(canvas)
         }
 
-        // 10. Aba central ampliada de Efeito (minimiza ao clicar fora)
+        // 10. Aba central de Efeito
         if (spinOverlayOpen) {
             drawExpandedSpinOverlay(canvas)
         }
 
-        // 11. Tela de Fim de Partida com os 2 Perfis, Aposta no meio, Moedas voando ao Vencedor e Revanche/Menu
+        // 11. Tela de Resultado ampliada com moedas voando
         if (showResultOverlay) {
             drawMatchResultOverlay(canvas)
         }
@@ -1163,27 +1156,35 @@ class PoolTableView(
         postInvalidateOnAnimation()
     }
 
-    private fun drawWoodBox(canvas: Canvas, rect: RectF, radius: Float, borderHex: String = "#A88E7B") {
+    private fun drawGlassPanel(canvas: Canvas, rect: RectF, radius: Float, borderHex: String = "#334155") {
         fillPaint.shader = LinearGradient(
-            rect.left, rect.top, rect.right, rect.bottom,
-            Color.parseColor("#5C321B"), Color.parseColor("#381C0D"), Shader.TileMode.CLAMP
+            rect.left, rect.top, rect.left, rect.bottom,
+            Color.parseColor("#1A263D"), Color.parseColor("#0E1525"), Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(rect, radius, radius, fillPaint)
         fillPaint.shader = null
 
-        strokePaint.strokeWidth = 2.5f
+        strokePaint.strokeWidth = 2.4f
         strokePaint.color = Color.parseColor(borderHex)
         canvas.drawRoundRect(rect, radius, radius, strokePaint)
     }
 
     private fun drawTopStripControls(canvas: Canvas) {
-        // Sem textos de aviso no topo (tela limpa) — apenas botões de Config e Efeito!
-        drawWoodBox(canvas, settingsBtnRect, 12f)
+        if (waitingForOnlineOpponent) {
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.isFakeBoldText = true
+            textPaint.textSize = 16f
+            textPaint.color = Color.parseColor("#38BDF8")
+            canvas.drawText("Aguardando oponente online (50 moedas)...", width * 0.5f, settingsBtnRect.centerY() + 5f, textPaint)
+        }
+
+        // Botão Config maior e moderno
+        drawGlassPanel(canvas, settingsBtnRect, 14f, "#475569")
         val gx = settingsBtnRect.centerX()
         val gy = settingsBtnRect.centerY()
-        val gr = settingsBtnRect.width() * 0.24f
-        strokePaint.color = Color.parseColor("#EDE0D4")
-        strokePaint.strokeWidth = 3f
+        val gr = settingsBtnRect.width() * 0.23f
+        strokePaint.color = Color.parseColor("#E2E8F0")
+        strokePaint.strokeWidth = 3.2f
         canvas.drawCircle(gx, gy, gr, strokePaint)
         canvas.drawCircle(gx, gy, gr * 0.42f, strokePaint)
         for (k in 0 until 8) {
@@ -1195,7 +1196,7 @@ class PoolTableView(
             )
         }
 
-        // Botão de Efeito ao lado do Config (um pouco maior)
+        // Botão Efeito maior ao lado do Config
         val sx = spinBtnCenter[0]
         val sy = spinBtnCenter[1]
         val sr = spinBtnCenter[2]
@@ -1207,90 +1208,87 @@ class PoolTableView(
         canvas.drawCircle(sx, sy, sr, fillPaint)
         fillPaint.shader = null
 
-        strokePaint.color = if (spinOverlayOpen) Color.parseColor("#FACC15") else Color.parseColor("#A88E7B")
-        strokePaint.strokeWidth = 2.8f
+        strokePaint.color = if (spinOverlayOpen) Color.parseColor("#38BDF8") else Color.parseColor("#94A3B8")
+        strokePaint.strokeWidth = 3f
         canvas.drawCircle(sx, sy, sr, strokePaint)
 
-        strokePaint.color = Color.argb(70, 30, 41, 59)
-        strokePaint.strokeWidth = 1.5f
+        strokePaint.color = Color.argb(75, 15, 23, 42)
+        strokePaint.strokeWidth = 1.6f
         canvas.drawLine(sx - sr + 6f, sy, sx + sr - 6f, sy, strokePaint)
         canvas.drawLine(sx, sy - sr + 6f, sx, sy + sr - 6f, strokePaint)
 
-        fillPaint.color = Color.parseColor("#DC2626")
+        fillPaint.color = Color.parseColor("#EF4444")
         canvas.drawCircle(sx + spinX * sr * 0.72f, sy - spinY * sr * 0.72f, sr * 0.22f, fillPaint)
     }
 
     private fun drawExpandedSpinOverlay(canvas: Canvas) {
-        // Fundo escuro semitransparente (clicar fora fecha!)
-        fillPaint.color = Color.argb(150, 0, 0, 0)
+        fillPaint.color = Color.argb(170, 4, 7, 15)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fillPaint)
 
-        drawWoodBox(canvas, spinModalRect, 20f, "#EAB308")
+        drawGlassPanel(canvas, spinModalRect, 22f, "#38BDF8")
 
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.isFakeBoldText = true
         textPaint.textSize = 18f
-        textPaint.color = Color.parseColor("#FDE68A")
-        canvas.drawText("EFEITO NA BRANCA", spinModalRect.centerX(), spinModalRect.top + 30f, textPaint)
+        textPaint.color = Color.parseColor("#F8FAFC")
+        canvas.drawText("EFEITO NA BOLA BRANCA", spinModalRect.centerX(), spinModalRect.top + 32f, textPaint)
 
-        // Bola branca ampliada no centro
         val bx = spinModalBallCenter[0]
         val by = spinModalBallCenter[1]
         val br = spinModalBallCenter[2]
 
         fillPaint.shader = RadialGradient(
             bx - br * 0.32f, by - br * 0.32f, br * 1.4f,
-            Color.WHITE, Color.parseColor("#C8C2B8"), Shader.TileMode.CLAMP
+            Color.WHITE, Color.parseColor("#CBD5E1"), Shader.TileMode.CLAMP
         )
         canvas.drawCircle(bx, by, br, fillPaint)
         fillPaint.shader = null
 
-        strokePaint.color = Color.parseColor("#7C5841")
+        strokePaint.color = Color.parseColor("#475569")
         strokePaint.strokeWidth = 3f
         canvas.drawCircle(bx, by, br, strokePaint)
 
-        // Linhas guia e anel de limite
-        strokePaint.color = Color.argb(75, 30, 41, 59)
+        strokePaint.color = Color.argb(80, 15, 23, 42)
         strokePaint.strokeWidth = 2f
         canvas.drawLine(bx - br + 10f, by, bx + br - 10f, by, strokePaint)
         canvas.drawLine(bx, by - br + 10f, bx, by + br - 10f, strokePaint)
         canvas.drawCircle(bx, by, br * 0.5f, strokePaint)
 
-        // Ponto vermelho do impacto escolhido
         val dotX = bx + spinX * br * 0.80f
         val dotY = by - spinY * br * 0.80f
-        fillPaint.color = Color.parseColor("#DC2626")
+        fillPaint.color = Color.parseColor("#EF4444")
         canvas.drawCircle(dotX, dotY, br * 0.14f, fillPaint)
         strokePaint.color = Color.WHITE
         strokePaint.strokeWidth = 2.5f
         canvas.drawCircle(dotX, dotY, br * 0.14f, strokePaint)
 
-        // Botão Zerar Efeito
-        drawWoodBox(canvas, spinModalResetRect, 10f, "#C89D66")
+        drawGlassPanel(canvas, spinModalResetRect, 12f, "#64748B")
         textPaint.textSize = 14f
-        textPaint.color = Color.WHITE
-        canvas.drawText("Zerar", spinModalResetRect.centerX(), spinModalResetRect.centerY() + 5f, textPaint)
+        textPaint.color = Color.parseColor("#E2E8F0")
+        canvas.drawText("Centralizar", spinModalResetRect.centerX(), spinModalResetRect.centerY() + 5f, textPaint)
     }
 
     private fun drawRealisticPoolTable(canvas: Canvas) {
         val shadowRect = RectF(
-            tableOuterRect.left - 6f, tableOuterRect.top + 8f,
-            tableOuterRect.right + 6f, tableOuterRect.bottom + 12f
+            tableOuterRect.left - 8f, tableOuterRect.top + 10f,
+            tableOuterRect.right + 8f, tableOuterRect.bottom + 14f
         )
-        fillPaint.color = Color.argb(120, 0, 0, 0)
+        fillPaint.color = Color.argb(150, 0, 0, 0)
         canvas.drawRoundRect(shadowRect, 28f * tableScale, 28f * tableScale, fillPaint)
 
+        // Moldura moderna estilo Rasson / Predator (Ébano Carbono Escuro com filete dourado/metálico)
         fillPaint.shader = LinearGradient(
             tableOuterRect.left, tableOuterRect.top, tableOuterRect.left, tableOuterRect.bottom,
-            Color.parseColor("#6B361B"), Color.parseColor("#421E0D"), Shader.TileMode.CLAMP
+            Color.parseColor("#252D3D"), Color.parseColor("#131822"), Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(tableOuterRect, 24f * tableScale, 24f * tableScale, fillPaint)
         fillPaint.shader = null
 
-        strokePaint.color = Color.parseColor("#2A1207")
-        strokePaint.strokeWidth = 3f
+        strokePaint.color = Color.parseColor("#475569")
+        strokePaint.strokeWidth = 2.5f
         canvas.drawRoundRect(tableOuterRect, 24f * tableScale, 24f * tableScale, strokePaint)
 
+        // Feltro profissional Esmeralda-Royal iluminado
         val clothOuterL = tableToScreenX(34f)
         val clothOuterT = tableToScreenY(34f)
         val clothOuterR = tableToScreenX(966f)
@@ -1298,13 +1296,14 @@ class PoolTableView(
 
         fillPaint.shader = RadialGradient(
             tableToScreenX(500f), tableToScreenY(250f), 540f * tableScale,
-            Color.parseColor("#277C64"), Color.parseColor("#185745"), Shader.TileMode.CLAMP
+            Color.parseColor("#109878"), Color.parseColor("#085845"), Shader.TileMode.CLAMP
         )
         canvas.drawRect(clothOuterL, clothOuterT, clothOuterR, clothOuterB, fillPaint)
         fillPaint.shader = null
 
-        fillPaint.color = Color.parseColor("#128362")
-        strokePaint.color = Color.parseColor("#0B4836")
+        // Tabelas chanfradas
+        fillPaint.color = Color.parseColor("#0D7A60")
+        strokePaint.color = Color.parseColor("#053F31")
         strokePaint.strokeWidth = 2f
 
         fun drawCushionPoly(pts: FloatArray) {
@@ -1328,37 +1327,39 @@ class PoolTableView(
         drawCushionPoly(floatArrayOf(966f, 72f, 966f, 428f, 952f, 414f, 952f, 86f))
 
         val headX = tableToScreenX(48f + (904f * 0.24f))
-        strokePaint.color = Color.argb(65, 255, 255, 255)
+        strokePaint.color = Color.argb(60, 255, 255, 255)
         strokePaint.strokeWidth = 2f
         canvas.drawLine(headX, tableToScreenY(48f), headX, tableToScreenY(452f), strokePaint)
 
-        fillPaint.color = Color.parseColor("#C7A78B")
+        // Diamantes metálicos prateados/dourados
+        fillPaint.color = Color.parseColor("#CBD5E1")
         for (i in 1..7) {
             if (i == 4) continue
             val dx = tableToScreenX(48f + (904f * i) / 8f)
-            drawDiamond(canvas, dx, tableToScreenY(17f), 4.2f * tableScale)
-            drawDiamond(canvas, dx, tableToScreenY(483f), 4.2f * tableScale)
+            drawDiamond(canvas, dx, tableToScreenY(17f), 3.8f * tableScale)
+            drawDiamond(canvas, dx, tableToScreenY(483f), 3.8f * tableScale)
         }
         for (i in 1..3) {
             val dy = tableToScreenY(48f + (404f * i) / 4f)
-            drawDiamond(canvas, tableToScreenX(17f), dy, 4.2f * tableScale)
-            drawDiamond(canvas, tableToScreenX(983f), dy, 4.2f * tableScale)
+            drawDiamond(canvas, tableToScreenX(17f), dy, 3.8f * tableScale)
+            drawDiamond(canvas, tableToScreenX(983f), dy, 3.8f * tableScale)
         }
 
+        // Cantoneiras em metal escovado + caçapas escuras
         for (idx in pocketCoords.indices) {
             val p = pocketCoords[idx]
             val px = tableToScreenX(p[0])
             val py = tableToScreenY(p[1])
             val pr = p[2] * tableScale
 
-            fillPaint.color = Color.parseColor("#9E8B7E")
-            canvas.drawCircle(px, py, pr * 1.34f, fillPaint)
-            fillPaint.color = Color.parseColor("#756256")
-            canvas.drawCircle(px, py, pr * 1.16f, fillPaint)
+            fillPaint.color = Color.parseColor("#64748B")
+            canvas.drawCircle(px, py, pr * 1.32f, fillPaint)
+            fillPaint.color = Color.parseColor("#334155")
+            canvas.drawCircle(px, py, pr * 1.15f, fillPaint)
 
             fillPaint.shader = RadialGradient(
                 px + pr * 0.15f, py + pr * 0.15f, pr,
-                Color.parseColor("#241812"), Color.parseColor("#090605"), Shader.TileMode.CLAMP
+                Color.parseColor("#111827"), Color.parseColor("#030712"), Shader.TileMode.CLAMP
             )
             canvas.drawCircle(px, py, pr, fillPaint)
             fillPaint.shader = null
@@ -1378,7 +1379,7 @@ class PoolTableView(
     private fun drawSingleBallVisual(canvas: Canvas, ballNum: Int, sx: Float, sy: Float, r: Float, alphaFactor: Float = 1f) {
         val alphaInt = (255 * alphaFactor).toInt().coerceIn(0, 255)
 
-        fillPaint.color = Color.argb((85 * alphaFactor).toInt(), 0, 0, 0)
+        fillPaint.color = Color.argb((90 * alphaFactor).toInt(), 0, 0, 0)
         canvas.drawCircle(sx + r * 0.16f, sy + r * 0.22f, r * 0.98f, fillPaint)
 
         val lightColor: Int
@@ -1387,23 +1388,23 @@ class PoolTableView(
         when {
             ballNum == 0 -> {
                 lightColor = Color.parseColor("#FFFFFF")
-                baseColor = Color.parseColor("#EAE6DF")
-                darkColor = Color.parseColor("#9C968C")
+                baseColor = Color.parseColor("#EEF2F6")
+                darkColor = Color.parseColor("#94A3B8")
             }
             ballNum == 8 -> {
-                lightColor = Color.parseColor("#4B5563")
-                baseColor = Color.parseColor("#141619")
-                darkColor = Color.parseColor("#030405")
+                lightColor = Color.parseColor("#475569")
+                baseColor = Color.parseColor("#0F172A")
+                darkColor = Color.parseColor("#020617")
             }
             ballNum in 1..7 -> {
-                lightColor = Color.parseColor("#FF7878")
-                baseColor = Color.parseColor("#D92323")
-                darkColor = Color.parseColor("#6E0B0B")
+                lightColor = Color.parseColor("#FF8080")
+                baseColor = Color.parseColor("#E11D48")
+                darkColor = Color.parseColor("#881337")
             }
             else -> {
-                lightColor = Color.parseColor("#FFF08A")
-                baseColor = Color.parseColor("#F5B700")
-                darkColor = Color.parseColor("#8C5E00")
+                lightColor = Color.parseColor("#FEF08A")
+                baseColor = Color.parseColor("#F59E0B")
+                darkColor = Color.parseColor("#92400E")
             }
         }
 
@@ -1427,11 +1428,11 @@ class PoolTableView(
             textPaint.textAlign = Paint.Align.CENTER
             canvas.drawText("8", sx, sy + r * 0.26f, textPaint)
         } else if (ballNum == 0) {
-            fillPaint.color = Color.argb((130 * alphaFactor).toInt(), 180, 40, 40)
+            fillPaint.color = Color.argb((140 * alphaFactor).toInt(), 239, 68, 68)
             canvas.drawCircle(sx, sy, r * 0.11f, fillPaint)
         }
 
-        fillPaint.color = Color.argb((95 * alphaFactor).toInt(), 255, 255, 255)
+        fillPaint.color = Color.argb((105 * alphaFactor).toInt(), 255, 255, 255)
         canvas.drawCircle(sx - r * 0.34f, sy - r * 0.34f, r * 0.23f, fillPaint)
     }
 
@@ -1470,7 +1471,7 @@ class PoolTableView(
     }
 
     private fun drawAimAndCueStick(canvas: Canvas) {
-        NativeBridge.nativeComputeAimGuide(aimAngleRad, aimGuideBuf)
+        NativeBridge.nativeComputeAimGuide(aimAngleRad, spinY, cueProgress.spinLevel, aimGuideBuf)
         val cx = tableToScreenX(aimGuideBuf[0])
         val cy = tableToScreenY(aimGuideBuf[1])
         val gx = tableToScreenX(aimGuideBuf[2])
@@ -1481,18 +1482,15 @@ class PoolTableView(
         val forbidden = hitFlag && isForbiddenTargetBall(hitIdx)
         val aimColor = if (forbidden) Color.parseColor("#EF4444") else Color.argb(235, 255, 255, 255)
 
-        // Linha INTEIRA (contínua) da branca até o impacto
         solidAimPaint.color = aimColor
         solidAimPaint.strokeWidth = 3.2f
         canvas.drawLine(cx, cy, gx, gy, solidAimPaint)
 
-        // Círculo sólido da bola fantasma
         solidAimPaint.strokeWidth = 2.6f
         canvas.drawCircle(gx, gy, 13.8f * tableScale, solidAimPaint)
 
         if (hitFlag) {
             if (forbidden) {
-                // X vermelho na bola fantasma reforçando que não é a bola do jogador
                 val xr = 6f * tableScale
                 canvas.drawLine(gx - xr, gy - xr, gx + xr, gy + xr, solidAimPaint)
                 canvas.drawLine(gx + xr, gy - xr, gx - xr, gy + xr, solidAimPaint)
@@ -1506,15 +1504,16 @@ class PoolTableView(
                 solidAimPaint.strokeWidth = 3.4f
                 canvas.drawLine(tx, ty, ox, oy, solidAimPaint)
 
+                // Prévia dinâmica do percurso da bola branca reagindo ao efeito!
                 val dx = tableToScreenX(aimGuideBuf[7])
                 val dy = tableToScreenY(aimGuideBuf[8])
-                solidAimPaint.color = Color.argb(180, 255, 255, 255)
-                solidAimPaint.strokeWidth = 2.4f
+                solidAimPaint.color = Color.argb(195, 56, 189, 248)
+                solidAimPaint.strokeWidth = 2.6f
                 canvas.drawLine(gx, gy, dx, dy, solidAimPaint)
             }
         }
 
-        // Taco INTEIRO realista sobre a mesa (haste longa + anel + cabo + borracha traseira)
+        // Taco INTEIRO realista sobre a mesa
         val dirX = cos(aimAngleRad)
         val dirY = sin(aimAngleRad)
         val pullDist = (18f + pullPower01 * 64f - cueStrikeAnim * 12f) * tableScale
@@ -1527,22 +1526,19 @@ class PoolTableView(
         val buttX = tipX - dirX * stickLen
         val buttY = tipY - dirY * stickLen
 
-        // Sombra do taco inteiro
         strokePaint.strokeCap = Paint.Cap.ROUND
-        strokePaint.color = Color.argb(70, 0, 0, 0)
+        strokePaint.color = Color.argb(75, 0, 0, 0)
         strokePaint.strokeWidth = 9.5f * tableScale
         canvas.drawLine(tipX + 3f, tipY + 5f, buttX + 3f, buttY + 5f, strokePaint)
 
-        // Cabo traseiro mais grosso (cor principal do taco)
         strokePaint.strokeWidth = 9.2f * tableScale
         strokePaint.shader = LinearGradient(
             midX, midY, buttX, buttY,
-            cueSpec.primaryColor, Color.parseColor("#1C0E07"), Shader.TileMode.CLAMP
+            cueSpec.primaryColor, Color.parseColor("#0F172A"), Shader.TileMode.CLAMP
         )
         canvas.drawLine(midX, midY, buttX, buttY, strokePaint)
         strokePaint.shader = null
 
-        // Haste dianteira (madeira clara/marfim)
         strokePaint.strokeWidth = 6.2f * tableScale
         strokePaint.shader = LinearGradient(
             tipX, tipY, midX, midY,
@@ -1551,16 +1547,14 @@ class PoolTableView(
         canvas.drawLine(tipX, tipY, midX, midY, strokePaint)
         strokePaint.shader = null
 
-        // Anel metálico central + borracha na ponta traseira
-        strokePaint.color = Color.parseColor("#EAB308")
+        strokePaint.color = Color.parseColor("#F59E0B")
         strokePaint.strokeWidth = 8.4f * tableScale
         canvas.drawLine(midX, midY, midX - dirX * 6f * tableScale, midY - dirY * 6f * tableScale, strokePaint)
 
-        strokePaint.color = Color.parseColor("#111827")
+        strokePaint.color = Color.parseColor("#090D16")
         strokePaint.strokeWidth = 9.4f * tableScale
         canvas.drawLine(buttX, buttY, buttX + dirX * 8f * tableScale, buttY + dirY * 8f * tableScale, strokePaint)
 
-        // Virola branca + sola azul na ponta frontal
         strokePaint.color = Color.WHITE
         strokePaint.strokeWidth = 5.8f * tableScale
         canvas.drawLine(tipX, tipY, tipX - dirX * 8f * tableScale, tipY - dirY * 8f * tableScale, strokePaint)
@@ -1568,49 +1562,8 @@ class PoolTableView(
         canvas.drawPoint(tipX, tipY, strokePaint)
     }
 
-    private fun drawFineAimWheel(canvas: Canvas) {
-        drawWoodBox(canvas, fineWheelRect, 12f, if (activeTouch == TouchTarget.FINE_WHEEL) "#FACC15" else "#7C5841")
-
-        val pad = 7f
-        val inner = RectF(
-            fineWheelRect.left + pad,
-            fineWheelRect.top + 22f,
-            fineWheelRect.right - pad,
-            fineWheelRect.bottom - 10f
-        )
-
-        // Cilindro metálico/escuro da roda de mira
-        fillPaint.shader = LinearGradient(
-            inner.left, inner.top, inner.left, inner.bottom,
-            intArrayOf(Color.parseColor("#1C1410"), Color.parseColor("#3B2B22"), Color.parseColor("#1C1410")),
-            floatArrayOf(0f, 0.5f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawRoundRect(inner, 8f, 8f, fillPaint)
-        fillPaint.shader = null
-
-        // Frisos horizontais que rolam junto com o dedo do jogador
-        canvas.save()
-        canvas.clipRect(inner)
-        strokePaint.color = Color.parseColor("#A88E7B")
-        strokePaint.strokeWidth = 2.2f
-        val step = 16f
-        var gy = inner.top - step + ((fineWheelScroll % step) + step) % step
-        while (gy < inner.bottom + step) {
-            canvas.drawLine(inner.left + 4f, gy, inner.right - 4f, gy, strokePaint)
-            gy += step
-        }
-        canvas.restore()
-
-        textPaint.textAlign = Paint.Align.CENTER
-        textPaint.textSize = 10.5f
-        textPaint.isFakeBoldText = true
-        textPaint.color = Color.parseColor("#EDE0D4")
-        canvas.drawText("MIRA", fineWheelRect.centerX(), fineWheelRect.top + 15f, textPaint)
-    }
-
     private fun drawCuePowerTrack(canvas: Canvas) {
-        drawWoodBox(canvas, powerTrackRect, 10f, "#7C5841")
+        drawGlassPanel(canvas, powerTrackRect, 12f, "#475569")
 
         val pad = 6f
         val innerL = powerTrackRect.left + pad
@@ -1622,16 +1575,16 @@ class PoolTableView(
         val segH = (innerB - innerT - segGap * (segCount - 1)) / segCount
 
         val segColors = intArrayOf(
-            Color.parseColor("#475569"),
-            Color.parseColor("#3F6259"),
-            Color.parseColor("#4D7C55"),
-            Color.parseColor("#658A48"),
-            Color.parseColor("#858E3E"),
-            Color.parseColor("#A18235"),
-            Color.parseColor("#B4692E"),
-            Color.parseColor("#B84A29"),
-            Color.parseColor("#A82E29"),
-            Color.parseColor("#881B1B")
+            Color.parseColor("#10B981"),
+            Color.parseColor("#22C55E"),
+            Color.parseColor("#4ADE80"),
+            Color.parseColor("#A3E635"),
+            Color.parseColor("#FACC15"),
+            Color.parseColor("#F59E0B"),
+            Color.parseColor("#FB923C"),
+            Color.parseColor("#F97316"),
+            Color.parseColor("#EF4444"),
+            Color.parseColor("#DC2626")
         )
 
         val activeSegs = (pullPower01 * segCount).toInt()
@@ -1639,7 +1592,7 @@ class PoolTableView(
             val top = innerT + i * (segH + segGap)
             val r = RectF(innerL, top, innerR, top + segH)
             fillPaint.color = segColors[i]
-            fillPaint.alpha = if (i < activeSegs) 245 else 95
+            fillPaint.alpha = if (i < activeSegs) 245 else 65
             canvas.drawRoundRect(r, 3f, 3f, fillPaint)
         }
         fillPaint.alpha = 255
@@ -1663,82 +1616,124 @@ class PoolTableView(
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.textSize = 11f
         textPaint.isFakeBoldText = true
-        textPaint.color = Color.parseColor("#EDE0D4")
+        textPaint.color = Color.parseColor("#CBD5E1")
         val pctText = if (pullPower01 >= 0.05f) "${(pullPower01 * 100).toInt()}%" else "FORÇA"
         canvas.drawText(pctText, stickX, powerTrackRect.top + 15f, textPaint)
+    }
+
+    private fun drawFineAimWheel(canvas: Canvas) {
+        drawGlassPanel(canvas, fineWheelRect, 12f, if (activeTouch == TouchTarget.FINE_WHEEL) "#38BDF8" else "#475569")
+
+        val pad = 7f
+        val inner = RectF(
+            fineWheelRect.left + pad,
+            fineWheelRect.top + 22f,
+            fineWheelRect.right - pad,
+            fineWheelRect.bottom - 10f
+        )
+
+        fillPaint.shader = LinearGradient(
+            inner.left, inner.top, inner.left, inner.bottom,
+            intArrayOf(Color.parseColor("#090D16"), Color.parseColor("#1E293B"), Color.parseColor("#090D16")),
+            floatArrayOf(0f, 0.5f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(inner, 8f, 8f, fillPaint)
+        fillPaint.shader = null
+
+        canvas.save()
+        canvas.clipRect(inner)
+        strokePaint.color = Color.parseColor("#94A3B8")
+        strokePaint.strokeWidth = 2.2f
+        val step = 16f
+        var gy = inner.top - step + ((fineWheelScroll % step) + step) % step
+        while (gy < inner.bottom + step) {
+            canvas.drawLine(inner.left + 4f, gy, inner.right - 4f, gy, strokePaint)
+            gy += step
+        }
+        canvas.restore()
+
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.textSize = 10.5f
+        textPaint.isFakeBoldText = true
+        textPaint.color = Color.parseColor("#CBD5E1")
+        canvas.drawText("MIRA", fineWheelRect.centerX(), fineWheelRect.top + 15f, textPaint)
     }
 
     private fun drawBottomHudAndBetPlaque(canvas: Canvas) {
         val cx = bottomBarRect.centerX()
         val cy = bottomBarRect.centerY()
 
-        // 1. CENTRO INFERIOR: APENAS A QUANTIDADE DE APOSTA DA MESA (ou Pontos no Contra o Tempo)
-        val plaqueW = min(bottomBarRect.width() * 0.18f, 165f)
-        val plaqueH = min(bottomBarRect.height() * 0.68f, 52f)
+        // 1. Placa central da aposta da mesa
+        val plaqueW = min(bottomBarRect.width() * 0.16f, 150f)
+        val plaqueH = min(bottomBarRect.height() * 0.84f, 48f)
         val plaqueRect = RectF(cx - plaqueW * 0.5f, cy - plaqueH * 0.5f, cx + plaqueW * 0.5f, cy + plaqueH * 0.5f)
-        drawWoodBox(canvas, plaqueRect, 12f, "#F59E0B")
+        drawGlassPanel(canvas, plaqueRect, 12f, "#F59E0B")
 
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.isFakeBoldText = true
         if (mode == GameMode.TIME_ATTACK) {
-            textPaint.textSize = 11f
-            textPaint.color = Color.parseColor("#D6C3B3")
-            canvas.drawText("PONTOS", cx, plaqueRect.top + 17f, textPaint)
-            textPaint.textSize = 19f
-            textPaint.color = Color.parseColor("#FDE047")
-            canvas.drawText("$timeAttackScore", cx, plaqueRect.bottom - 10f, textPaint)
+            textPaint.textSize = 10.5f
+            textPaint.color = Color.parseColor("#94A3B8")
+            canvas.drawText("PONTOS", cx, plaqueRect.top + 15f, textPaint)
+            textPaint.textSize = 18f
+            textPaint.color = Color.parseColor("#FACC15")
+            canvas.drawText("$timeAttackScore", cx, plaqueRect.bottom - 9f, textPaint)
 
-            // Perfil quadrado do jogador na esquerda com o timer do Contra o Tempo!
-            val avSize = min(bottomBarRect.height() - 10f, 64f)
-            val avRect = RectF(bottomBarRect.left + 8f, cy - avSize * 0.5f, bottomBarRect.left + 8f + avSize, cy + avSize * 0.5f)
+            // Perfil colado ao lado esquerdo do centro
+            val avSize = min(bottomBarRect.height() - 6f, 50f)
+            val avRight = plaqueRect.left - 14f
+            val avRect = RectF(avRight - avSize, cy - avSize * 0.5f, avRight, cy + avSize * 0.5f)
             val ratio = (timeAttackLeftSec / 60f).coerceIn(0f, 1f)
             drawProfileSquareWithTimer(canvas, avRect, true, timeAttackLeftSec.toInt(), ratio)
 
-            textPaint.textAlign = Paint.Align.LEFT
-            textPaint.textSize = 16f
+            textPaint.textAlign = Paint.Align.RIGHT
+            textPaint.textSize = 15f
             textPaint.color = Color.WHITE
-            canvas.drawText(playerNames[0], avRect.right + 12f, cy - 2f, textPaint)
-            textPaint.textSize = 13f
+            canvas.drawText(playerNames[0], avRect.left - 12f, cy - 2f, textPaint)
+            textPaint.textSize = 12.5f
             textPaint.color = Color.parseColor("#94A3B8")
-            canvas.drawText("Recorde: ${wallet.bestTimeAttackScore}", avRect.right + 12f, cy + 18f, textPaint)
+            canvas.drawText("Recorde: ${wallet.bestTimeAttackScore}", avRect.left - 12f, cy + 16f, textPaint)
             return
         }
 
         if (mode == GameMode.PASS_AND_PLAY) {
-            textPaint.textSize = 11f
-            textPaint.color = Color.parseColor("#D6C3B3")
-            canvas.drawText("TREINO", cx, plaqueRect.top + 17f, textPaint)
-            textPaint.textSize = 17f
-            textPaint.color = Color.parseColor("#93C5FD")
-            canvas.drawText("2 JOGADORES", cx, plaqueRect.bottom - 11f, textPaint)
+            textPaint.textSize = 10.5f
+            textPaint.color = Color.parseColor("#94A3B8")
+            canvas.drawText("MODO", cx, plaqueRect.top + 15f, textPaint)
+            textPaint.textSize = 16f
+            textPaint.color = Color.parseColor("#38BDF8")
+            canvas.drawText("2P LOCAL", cx, plaqueRect.bottom - 10f, textPaint)
         } else {
-            textPaint.textSize = 11f
-            textPaint.color = Color.parseColor("#D6C3B3")
-            canvas.drawText("APOSTA DA MESA", cx, plaqueRect.top + 17f, textPaint)
-            textPaint.textSize = 19f
+            textPaint.textSize = 10.5f
+            textPaint.color = Color.parseColor("#94A3B8")
+            canvas.drawText("APOSTA", cx, plaqueRect.top + 15f, textPaint)
+            textPaint.textSize = 18.5f
             textPaint.color = Color.parseColor("#FBBF24")
-            canvas.drawText("● ${CueCatalog.ARENA_POT_COINS}", cx, plaqueRect.bottom - 10f, textPaint)
+            canvas.drawText("● ${CueCatalog.ARENA_POT_COINS}", cx, plaqueRect.bottom - 9f, textPaint)
         }
 
-        // 2. Perfis quadrados compactos com Timer + Calhas enxutas de 7 Bolas
-        val compactSideW = min((plaqueRect.left - bottomBarRect.left) - 18f, 255f)
+        // 2. Perfis dos jogadores PRÓXIMOS AO CENTRO (colados à esquerda e à direita da placa da aposta!)
+        val maxAvailSide = (plaqueRect.left - bottomBarRect.left) - 16f
+        val compactSideW = min(maxAvailSide, 235f)
+
         drawPlayerProfileAndTray(
             canvas = canvas,
-            areaLeft = bottomBarRect.left + 4f,
+            areaLeft = plaqueRect.left - 14f - compactSideW,
             areaWidth = compactSideW,
             centerY = cy,
             playerIdx = 0,
             isActive = rules.currentPlayer == 0,
-            alignRight = false
+            avatarNearCenter = true
         )
         drawPlayerProfileAndTray(
             canvas = canvas,
-            areaLeft = bottomBarRect.right - compactSideW - 4f,
+            areaLeft = plaqueRect.right + 14f,
             areaWidth = compactSideW,
             centerY = cy,
             playerIdx = 1,
             isActive = rules.currentPlayer == 1,
-            alignRight = true
+            avatarNearCenter = true
         )
     }
 
@@ -1749,27 +1744,23 @@ class PoolTableView(
         secondsLeft: Int,
         progressRatio: Float
     ) {
-        // Fundo do quadrado da foto de perfil
-        fillPaint.color = if (isActive) Color.parseColor("#2A1B12") else Color.parseColor("#1B120D")
-        canvas.drawRoundRect(rect, 10f, 10f, fillPaint)
+        fillPaint.color = if (isActive) Color.parseColor("#1E293B") else Color.parseColor("#0F172A")
+        canvas.drawRoundRect(rect, 11f, 11f, fillPaint)
 
-        // Silhueta estilizada da foto do jogador
         val cx = rect.centerX()
-        val cy = rect.centerY() - 5f
+        val cy = rect.centerY() - 4f
         val headR = rect.width() * 0.17f
-        fillPaint.color = if (isActive) Color.parseColor("#F3DEC0") else Color.parseColor("#756256")
+        fillPaint.color = if (isActive) Color.parseColor("#F8FAFC") else Color.parseColor("#64748B")
         canvas.drawCircle(cx, cy - headR * 0.4f, headR, fillPaint)
         canvas.drawArc(
             RectF(cx - headR * 1.6f, cy + headR * 0.7f, cx + headR * 1.6f, cy + headR * 2.5f),
             180f, 180f, true, fillPaint
         )
 
-        // Moldura padrão do quadrado
-        strokePaint.strokeWidth = 3f
-        strokePaint.color = Color.parseColor("#6E4A35")
-        canvas.drawRoundRect(rect, 10f, 10f, strokePaint)
+        strokePaint.strokeWidth = 2.5f
+        strokePaint.color = Color.parseColor("#334155")
+        canvas.drawRoundRect(rect, 11f, 11f, strokePaint)
 
-        // TIMER NO QUADRADO DO PERFIL DO JOGADOR ATIVO!
         if (isActive) {
             val timerColor = when {
                 secondsLeft <= 3 -> Color.parseColor("#EF4444")
@@ -1777,25 +1768,28 @@ class PoolTableView(
                 else -> Color.parseColor("#10B981")
             }
 
-            // Borda luminosa + barra regressiva na base do quadrado do perfil
-            strokePaint.strokeWidth = 3.5f
+            strokePaint.strokeWidth = 3.2f
             strokePaint.color = timerColor
-            canvas.drawRoundRect(rect, 10f, 10f, strokePaint)
+            canvas.drawRoundRect(rect, 11f, 11f, strokePaint)
 
-            val barH = 7f
-            val barRect = RectF(rect.left + 4f, rect.bottom - barH - 3f, rect.left + 4f + (rect.width() - 8f) * progressRatio, rect.bottom - 3f)
+            val barH = 6f
+            val barRect = RectF(
+                rect.left + 4f,
+                rect.bottom - barH - 3f,
+                rect.left + 4f + (rect.width() - 8f) * progressRatio,
+                rect.bottom - 3f
+            )
             fillPaint.color = timerColor
             canvas.drawRoundRect(barRect, 3f, 3f, fillPaint)
 
-            // Selo numérico dos segundos no canto superior do quadrado de perfil
-            val badgeRect = RectF(rect.right - 30f, rect.top - 4f, rect.right + 4f, rect.top + 16f)
+            val badgeRect = RectF(rect.right - 28f, rect.top - 4f, rect.right + 4f, rect.top + 15f)
             fillPaint.color = timerColor
             canvas.drawRoundRect(badgeRect, 6f, 6f, fillPaint)
             textPaint.textAlign = Paint.Align.CENTER
             textPaint.isFakeBoldText = true
-            textPaint.textSize = 11.5f
+            textPaint.textSize = 11f
             textPaint.color = Color.WHITE
-            canvas.drawText("${secondsLeft}s", badgeRect.centerX(), badgeRect.bottom - 4f, textPaint)
+            canvas.drawText("${secondsLeft}s", badgeRect.centerX(), badgeRect.bottom - 3.5f, textPaint)
         }
     }
 
@@ -1806,27 +1800,28 @@ class PoolTableView(
         centerY: Float,
         playerIdx: Int,
         isActive: Boolean,
-        alignRight: Boolean
+        avatarNearCenter: Boolean
     ) {
         val avSize = min(bottomBarRect.height() - 6f, 50f)
-        val avLeft = if (alignRight) (areaLeft + areaWidth - avSize) else areaLeft
+        // Jogador 0 à esquerda tem a foto perto do centro (direita do bloco); Jogador 1 à direita tem a foto perto do centro (esquerda do bloco)
+        val avatarOnRightEdge = if (playerIdx == 0) avatarNearCenter else !avatarNearCenter
+        val avLeft = if (avatarOnRightEdge) (areaLeft + areaWidth - avSize) else areaLeft
         val avRect = RectF(avLeft, centerY - avSize * 0.5f, avLeft + avSize, centerY + avSize * 0.5f)
 
         val ratio = (turnTimeLeftSec / turnDurationSec.coerceAtLeast(1f)).coerceIn(0f, 1f)
         drawProfileSquareWithTimer(canvas, avRect, isActive, turnTimeLeftSec.toInt(), ratio)
 
-        val contentLeft = if (alignRight) areaLeft else (avRect.right + 8f)
-        val contentW = (areaWidth - avSize - 8f).coerceAtLeast(84f)
+        val contentLeft = if (avatarOnRightEdge) areaLeft else (avRect.right + 8f)
+        val contentW = (areaWidth - avSize - 8f).coerceAtLeast(80f)
         val group = rules.playerGroups[playerIdx]
 
-        // Calha enxuta de 7 bolas de madeira
         val rackH = 19f
         val rackTop = centerY - rackH - 1f
         val rackRect = RectF(contentLeft, rackTop, contentLeft + contentW, rackTop + rackH)
-        drawWoodBox(canvas, rackRect, 7f, if (isActive) "#10B981" else "#6E4A35")
+        drawGlassPanel(canvas, rackRect, 7f, if (isActive) "#10B981" else "#334155")
 
         val slotW = contentW / 7f
-        val ballR = min(slotW * 0.36f, 9.2f)
+        val ballR = min(slotW * 0.36f, 9f)
 
         val remainingBalls = mutableListOf<Int>()
         when (group) {
@@ -1844,21 +1839,20 @@ class PoolTableView(
         for (slot in 0 until 7) {
             val sx = contentLeft + slotW * (slot + 0.5f)
             val sy = rackTop + rackH * 0.48f
-            fillPaint.color = Color.parseColor("#21120B")
+            fillPaint.color = Color.parseColor("#090D16")
             canvas.drawCircle(sx, sy, ballR * 0.90f, fillPaint)
             if (slot < remainingBalls.size) {
-                drawSingleBallVisual(canvas, remainingBalls[slot], sx, sy - 1.5f, ballR, 1f)
+                drawSingleBallVisual(canvas, remainingBalls[slot], sx, sy - 1f, ballR, 1f)
             }
         }
 
-        // Nome do jogador + Indicador de Cor (Vermelhas / Amarelas / Aberta)
-        val textY = rackRect.bottom + 18f
+        val textY = rackRect.bottom + 17f
         val groupName: String
         val badgeColor: Int
         when (group) {
             BallGroup.SOLIDS -> {
                 groupName = "VERMELHAS"
-                badgeColor = Color.parseColor("#EF4444")
+                badgeColor = Color.parseColor("#FB7185")
             }
             BallGroup.STRIPES -> {
                 groupName = "AMARELAS"
@@ -1866,26 +1860,26 @@ class PoolTableView(
             }
             BallGroup.OPEN -> {
                 groupName = "ABERTA"
-                badgeColor = Color.parseColor("#A8A29E")
+                badgeColor = Color.parseColor("#94A3B8")
             }
         }
 
         textPaint.textAlign = Paint.Align.LEFT
         textPaint.isFakeBoldText = isActive
-        textPaint.textSize = 14.5f
-        textPaint.color = if (isActive) Color.WHITE else Color.parseColor("#A8988E")
+        textPaint.textSize = 13.5f
+        textPaint.color = if (isActive) Color.WHITE else Color.parseColor("#94A3B8")
         canvas.drawText(playerNames[playerIdx], contentLeft + 2f, textY, textPaint)
 
         textPaint.textAlign = Paint.Align.RIGHT
         textPaint.isFakeBoldText = true
-        textPaint.textSize = 12.5f
+        textPaint.textSize = 11.5f
         textPaint.color = badgeColor
         canvas.drawText("● $groupName", contentLeft + contentW - 2f, textY, textPaint)
     }
 
     private fun drawGroupDefinedOverlay(canvas: Canvas) {
-        val boxW = min(width * 0.62f, 560f)
-        val boxH = 84f
+        val boxW = min(width * 0.60f, 540f)
+        val boxH = 82f
         val rect = RectF(
             width * 0.5f - boxW * 0.5f,
             tableOuterRect.centerY() - boxH * 0.5f,
@@ -1893,67 +1887,59 @@ class PoolTableView(
             tableOuterRect.centerY() + boxH * 0.5f
         )
 
-        fillPaint.color = Color.argb(232, 34, 20, 13)
-        canvas.drawRoundRect(rect, 18f, 18f, fillPaint)
-        strokePaint.color = Color.parseColor("#F59E0B")
-        strokePaint.strokeWidth = 3f
-        canvas.drawRoundRect(rect, 18f, 18f, strokePaint)
+        drawGlassPanel(canvas, rect, 18f, "#38BDF8")
 
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.isFakeBoldText = true
-        textPaint.textSize = 22f
-        textPaint.color = Color.parseColor("#FDE047")
-        canvas.drawText(groupSplashTitle, rect.centerX(), rect.top + 33f, textPaint)
+        textPaint.textSize = 21f
+        textPaint.color = Color.parseColor("#38BDF8")
+        canvas.drawText(groupSplashTitle, rect.centerX(), rect.top + 32f, textPaint)
 
-        textPaint.textSize = 16.5f
+        textPaint.textSize = 16f
         textPaint.color = Color.WHITE
-        canvas.drawText(groupSplashSubtitle, rect.centerX(), rect.top + 63f, textPaint)
+        canvas.drawText(groupSplashSubtitle, rect.centerX(), rect.top + 61f, textPaint)
     }
 
     private fun drawMatchResultOverlay(canvas: Canvas) {
-        // Fundo escuro translúcido sobre a mesa
-        fillPaint.color = Color.argb(185, 10, 6, 4)
+        fillPaint.color = Color.argb(195, 5, 8, 16)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fillPaint)
 
-        // Moldura principal de madeira e ouro
-        drawWoodBox(canvas, resultModalRect, 22f, "#F59E0B")
+        drawGlassPanel(canvas, resultModalRect, 26f, "#F59E0B")
 
         val cx = resultModalRect.centerX()
         val top = resultModalRect.top
 
-        // Título e subtítulo
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.isFakeBoldText = true
-        textPaint.textSize = 27f
-        textPaint.color = if (resultTitle.contains("DERROTA")) Color.parseColor("#FCA5A5") else Color.parseColor("#FDE047")
-        canvas.drawText(resultTitle, cx, top + 40f, textPaint)
+        textPaint.textSize = 31f
+        textPaint.color = if (resultTitle.contains("DERROTA")) Color.parseColor("#FB7185") else Color.parseColor("#FACC15")
+        canvas.drawText(resultTitle, cx, top + 48f, textPaint)
 
         textPaint.isFakeBoldText = false
-        textPaint.textSize = 14f
-        textPaint.color = Color.parseColor("#E2E8F0")
-        val subClip = if (resultSubtitle.length > 62) resultSubtitle.take(60) + "..." else resultSubtitle
-        canvas.drawText(subClip, cx, top + 64f, textPaint)
+        textPaint.textSize = 15f
+        textPaint.color = Color.parseColor("#CBD5E1")
+        val subClip = if (resultSubtitle.length > 68) resultSubtitle.take(66) + "..." else resultSubtitle
+        canvas.drawText(subClip, cx, top + 76f, textPaint)
 
-        // Palco Central: Perfil Esquerdo | Aposta no Meio | Perfil Direito
-        val stageCy = resultModalRect.centerY() - 2f
-        val avSize = min(resultModalRect.height() * 0.28f, 88f)
+        // Palco Central Ampliado: Perfil Esquerdo | Aposta Grande no Meio | Perfil Direito
+        val stageCy = resultModalRect.centerY() - 6f
+        val avSize = min(resultModalRect.height() * 0.28f, 108f)
         val p0Rect = RectF(
-            resultModalRect.left + 36f,
+            resultModalRect.left + 54f,
             stageCy - avSize * 0.5f,
-            resultModalRect.left + 36f + avSize,
+            resultModalRect.left + 54f + avSize,
             stageCy + avSize * 0.5f
         )
         val p1Rect = RectF(
-            resultModalRect.right - 36f - avSize,
+            resultModalRect.right - 54f - avSize,
             stageCy - avSize * 0.5f,
-            resultModalRect.right - 36f,
+            resultModalRect.right - 54f,
             stageCy + avSize * 0.5f
         )
 
         val p0Won = resultWinnerSlot == 0
         val p1Won = resultWinnerSlot == 1
 
-        // Calcular progresso das moedas voando da aposta até a foto do vencedor
         val coinsTotal = 14
         val transferRatio = if (resultPotAmount > 0) {
             ((resultAnimElapsed - 0.20f) / 1.65f).coerceIn(0f, 1f)
@@ -1963,29 +1949,26 @@ class PoolTableView(
         val potRemaining = (resultPotAmount * (1f - transferRatio)).toInt()
         val winnerReceived = resultPotAmount - potRemaining
 
-        // Placa da Aposta no centro
-        val potW = min(resultModalRect.width() * 0.28f, 165f)
-        val potH = 66f
+        val potW = min(resultModalRect.width() * 0.30f, 195f)
+        val potH = 76f
         val potRect = RectF(cx - potW * 0.5f, stageCy - potH * 0.5f, cx + potW * 0.5f, stageCy + potH * 0.5f)
-        drawWoodBox(canvas, potRect, 14f, "#F59E0B")
+        drawGlassPanel(canvas, potRect, 16f, "#F59E0B")
 
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.isFakeBoldText = true
-        textPaint.textSize = 11.5f
-        textPaint.color = Color.parseColor("#D6C3B3")
-        val potLabel = if (resultPotAmount > 0) "APOSTA DA MESA" else "PARTIDA LOCAL"
-        canvas.drawText(potLabel, cx, potRect.top + 21f, textPaint)
+        textPaint.textSize = 12.5f
+        textPaint.color = Color.parseColor("#94A3B8")
+        val potLabel = if (resultPotAmount > 0) "PRÊMIO DA MESA" else "PARTIDA LOCAL"
+        canvas.drawText(potLabel, cx, potRect.top + 24f, textPaint)
 
-        textPaint.textSize = 22f
+        textPaint.textSize = 26f
         textPaint.color = Color.parseColor("#FBBF24")
         val potValueText = if (resultPotAmount > 0) "● $potRemaining" else "2P"
-        canvas.drawText(potValueText, cx, potRect.bottom - 14f, textPaint)
+        canvas.drawText(potValueText, cx, potRect.bottom - 15f, textPaint)
 
-        // Desenhar os dois perfis grandes
         drawResultProfileBox(canvas, p0Rect, playerNames[0], p0Won, if (p0Won) winnerReceived else 0)
         drawResultProfileBox(canvas, p1Rect, playerNames[1], p1Won, if (p1Won) winnerReceived else 0)
 
-        // Animação das moedas douradas saindo da aposta do meio e voando em arco até a foto do vencedor!
         if (resultPotAmount > 0) {
             val targetRect = if (p0Won) p0Rect else p1Rect
             val destX = targetRect.centerX()
@@ -1997,15 +1980,13 @@ class PoolTableView(
                 val progress = (resultAnimElapsed - launchT) / flightDur
                 if (progress <= 0f || progress >= 1f) continue
 
-                // Curva suave (ease-in-out) com arco para cima e leve variação por moeda
                 val ease = progress * progress * (3f - 2f * progress)
-                val arcHeight = (46f + (c % 4) * 14f) * sin(progress * Math.PI).toFloat()
+                val arcHeight = (54f + (c % 4) * 16f) * sin(progress * Math.PI).toFloat()
                 val coinX = cx + (destX - cx) * ease
                 val coinY = stageCy + (destY - stageCy) * ease - arcHeight
-                val coinR = 11f * (1f - 0.15f * progress)
+                val coinR = 13f * (1f - 0.12f * progress)
 
-                // Sombra + Moeda Dourada 3D com símbolo $
-                fillPaint.color = Color.argb(90, 0, 0, 0)
+                fillPaint.color = Color.argb(95, 0, 0, 0)
                 canvas.drawCircle(coinX + 2f, coinY + 3f, coinR, fillPaint)
 
                 fillPaint.shader = RadialGradient(
@@ -2021,43 +2002,43 @@ class PoolTableView(
 
                 textPaint.textAlign = Paint.Align.CENTER
                 textPaint.isFakeBoldText = true
-                textPaint.textSize = 12f
+                textPaint.textSize = 13.5f
                 textPaint.color = Color.parseColor("#78350F")
-                canvas.drawText("$", coinX, coinY + 4f, textPaint)
+                canvas.drawText("$", coinX, coinY + 4.5f, textPaint)
             }
         }
 
-        // Botão REVANCHE (Verde Esmeralda)
+        // Botão REVANCHE
         fillPaint.shader = LinearGradient(
             resultRematchBtnRect.left, resultRematchBtnRect.top,
             resultRematchBtnRect.left, resultRematchBtnRect.bottom,
             Color.parseColor("#10B981"), Color.parseColor("#047857"), Shader.TileMode.CLAMP
         )
-        canvas.drawRoundRect(resultRematchBtnRect, 12f, 12f, fillPaint)
+        canvas.drawRoundRect(resultRematchBtnRect, 14f, 14f, fillPaint)
         fillPaint.shader = null
         strokePaint.color = Color.parseColor("#6EE7B7")
         strokePaint.strokeWidth = 2.5f
-        canvas.drawRoundRect(resultRematchBtnRect, 12f, 12f, strokePaint)
+        canvas.drawRoundRect(resultRematchBtnRect, 14f, 14f, strokePaint)
 
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.isFakeBoldText = true
-        textPaint.textSize = 15.5f
+        textPaint.textSize = 17f
         textPaint.color = Color.WHITE
         canvas.drawText("REVANCHE", resultRematchBtnRect.centerX(), resultRematchBtnRect.centerY() + 6f, textPaint)
 
-        // Botão VOLTAR AO MENU (Madeira/Dourado)
+        // Botão VOLTAR AO MENU
         fillPaint.shader = LinearGradient(
             resultMenuBtnRect.left, resultMenuBtnRect.top,
             resultMenuBtnRect.left, resultMenuBtnRect.bottom,
-            Color.parseColor("#6B361B"), Color.parseColor("#3E1D0C"), Shader.TileMode.CLAMP
+            Color.parseColor("#25344D"), Color.parseColor("#162032"), Shader.TileMode.CLAMP
         )
-        canvas.drawRoundRect(resultMenuBtnRect, 12f, 12f, fillPaint)
+        canvas.drawRoundRect(resultMenuBtnRect, 14f, 14f, fillPaint)
         fillPaint.shader = null
-        strokePaint.color = Color.parseColor("#EAB308")
+        strokePaint.color = Color.parseColor("#64748B")
         strokePaint.strokeWidth = 2.5f
-        canvas.drawRoundRect(resultMenuBtnRect, 12f, 12f, strokePaint)
+        canvas.drawRoundRect(resultMenuBtnRect, 14f, 14f, strokePaint)
 
-        textPaint.color = Color.parseColor("#FEF08A")
+        textPaint.color = Color.parseColor("#F1F5F9")
         canvas.drawText("VOLTAR AO MENU", resultMenuBtnRect.centerX(), resultMenuBtnRect.centerY() + 6f, textPaint)
     }
 
@@ -2068,23 +2049,21 @@ class PoolTableView(
         isWinner: Boolean,
         receivedCoins: Int
     ) {
-        // Pulso dourado na foto do vencedor quando as moedas chegam
         if (isWinner) {
-            val pulse = 4f + sin(resultAnimElapsed * 7f) * 2.5f
-            strokePaint.color = Color.argb(130, 250, 204, 21)
-            strokePaint.strokeWidth = 4f
+            val pulse = 5f + sin(resultAnimElapsed * 7f) * 3f
+            strokePaint.color = Color.argb(140, 250, 204, 21)
+            strokePaint.strokeWidth = 4.5f
             val glow = RectF(rect.left - pulse, rect.top - pulse, rect.right + pulse, rect.bottom + pulse)
-            canvas.drawRoundRect(glow, 16f, 16f, strokePaint)
+            canvas.drawRoundRect(glow, 18f, 18f, strokePaint)
         }
 
-        fillPaint.color = if (isWinner) Color.parseColor("#2E2012") else Color.parseColor("#1A110C")
-        canvas.drawRoundRect(rect, 14f, 14f, fillPaint)
+        fillPaint.color = if (isWinner) Color.parseColor("#1E293B") else Color.parseColor("#0F172A")
+        canvas.drawRoundRect(rect, 15f, 15f, fillPaint)
 
-        // Avatar
         val cx = rect.centerX()
         val cy = rect.centerY() - 5f
         val headR = rect.width() * 0.17f
-        fillPaint.color = if (isWinner) Color.parseColor("#FEF08A") else Color.parseColor("#756256")
+        fillPaint.color = if (isWinner) Color.parseColor("#FEF08A") else Color.parseColor("#64748B")
         canvas.drawCircle(cx, cy - headR * 0.3f, headR, fillPaint)
         canvas.drawArc(
             RectF(cx - headR * 1.6f, cy + headR * 0.8f, cx + headR * 1.6f, cy + headR * 2.6f),
@@ -2092,33 +2071,30 @@ class PoolTableView(
         )
 
         strokePaint.strokeWidth = 3.5f
-        strokePaint.color = if (isWinner) Color.parseColor("#FACC15") else Color.parseColor("#574337")
-        canvas.drawRoundRect(rect, 14f, 14f, strokePaint)
+        strokePaint.color = if (isWinner) Color.parseColor("#FACC15") else Color.parseColor("#334155")
+        canvas.drawRoundRect(rect, 15f, 15f, strokePaint)
 
-        // Selo VENCEDOR no topo da foto
         if (isWinner) {
-            val tagR = RectF(cx - 42f, rect.top - 13f, cx + 42f, rect.top + 8f)
+            val tagR = RectF(cx - 46f, rect.top - 13f, cx + 46f, rect.top + 9f)
             fillPaint.color = Color.parseColor("#F59E0B")
             canvas.drawRoundRect(tagR, 8f, 8f, fillPaint)
             textPaint.textAlign = Paint.Align.CENTER
             textPaint.isFakeBoldText = true
-            textPaint.textSize = 10.5f
-            textPaint.color = Color.parseColor("#291507")
-            canvas.drawText("VENCEDOR", cx, tagR.bottom - 5f, textPaint)
+            textPaint.textSize = 11f
+            textPaint.color = Color.parseColor("#0F172A")
+            canvas.drawText("VENCEDOR", cx, tagR.bottom - 5.5f, textPaint)
         }
 
-        // Nome abaixo da foto
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.isFakeBoldText = true
-        textPaint.textSize = 15f
-        textPaint.color = if (isWinner) Color.WHITE else Color.parseColor("#A8988E")
-        canvas.drawText(name, cx, rect.bottom + 20f, textPaint)
+        textPaint.textSize = 16.5f
+        textPaint.color = if (isWinner) Color.WHITE else Color.parseColor("#94A3B8")
+        canvas.drawText(name, cx, rect.bottom + 24f, textPaint)
 
-        // Contador de moedas recebidas subindo dinamicamente!
         if (isWinner && receivedCoins > 0) {
-            textPaint.textSize = 15f
+            textPaint.textSize = 16.5f
             textPaint.color = Color.parseColor("#4ADE80")
-            canvas.drawText("+$receivedCoins ●", cx, rect.bottom + 38f, textPaint)
+            canvas.drawText("+$receivedCoins ●", cx, rect.bottom + 44f, textPaint)
         }
     }
 }

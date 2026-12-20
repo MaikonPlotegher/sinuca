@@ -21,7 +21,12 @@ object NativeBridge {
     external fun nativeSetBallsState(inBuffer: FloatArray)
     external fun nativeGetFirstHitBall(): Int
     external fun nativeGetPottedMask(): Int
-    external fun nativeComputeAimGuide(angleRad: Float, outGuide: FloatArray)
+    external fun nativeComputeAimGuide(
+        angleRad: Float,
+        spinY: Float,
+        spinLevel: Int,
+        outGuide: FloatArray
+    )
     external fun nativeSignWallet(payload: String): String
     external fun nativeVerifyWallet(payload: String, signature: String): Boolean
 }

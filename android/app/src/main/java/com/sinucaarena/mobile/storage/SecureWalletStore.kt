@@ -6,10 +6,13 @@ import com.sinucaarena.mobile.model.CueCatalog
 import com.sinucaarena.mobile.model.CueProgress
 import com.sinucaarena.mobile.model.CueSpec
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 
 class SecureWalletStore(context: Context) {
-    private val prefs = context.getSharedPreferences("sinuca_arena_vault", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("sinuca_arena_vault", Context.MODE_PRIVATE)
+    private val backupFile = File(appContext.filesDir, "sinuca_wallet_backup.json")
 
     var playerId: String = ""
         private set
@@ -78,7 +81,7 @@ class SecureWalletStore(context: Context) {
             .putBoolean("cfg_power_right", powerBarOnRight)
             .putBoolean("cfg_sound", soundEnabled)
             .putBoolean("cfg_vibrate", vibrationEnabled)
-            .apply()
+            .commit()
     }
 
     private fun resetDefaults() {
@@ -102,8 +105,22 @@ class SecureWalletStore(context: Context) {
 
     private fun loadAndVerify() {
         loadSettings()
-        val rawPayload = prefs.getString("payload", null)
-        val rawSig = prefs.getString("sig", null)
+        var rawPayload = prefs.getString("payload", null)
+        var rawSig = prefs.getString("sig", null)
+
+        // Fallback automático para o arquivo de backup interno caso SharedPreferences falhe
+        if ((rawPayload == null || rawSig == null || !NativeBridge.nativeVerifyWallet(rawPayload, rawSig)) && backupFile.exists()) {
+            try {
+                val bkJson = JSONObject(backupFile.readText(Charsets.UTF_8))
+                val bkPayload = bkJson.optString("payload", "")
+                val bkSig = bkJson.optString("sig", "")
+                if (bkPayload.isNotEmpty() && NativeBridge.nativeVerifyWallet(bkPayload, bkSig)) {
+                    rawPayload = bkPayload
+                    rawSig = bkSig
+                }
+            } catch (_: Exception) {
+            }
+        }
 
         if (rawPayload == null || rawSig == null || !NativeBridge.nativeVerifyWallet(rawPayload, rawSig)) {
             resetDefaults()
@@ -170,12 +187,18 @@ class SecureWalletStore(context: Context) {
         prefs.edit()
             .putString("payload", payload)
             .putString("sig", sig)
-            .apply()
+            .commit()
+
+        try {
+            val bk = JSONObject().put("payload", payload).put("sig", sig)
+            backupFile.writeText(bk.toString(), Charsets.UTF_8)
+        } catch (_: Exception) {
+        }
     }
 
     fun updateServerUrl(url: String) {
         serverUrl = url.trim()
-        prefs.edit().putString("server_url", serverUrl).apply()
+        prefs.edit().putString("server_url", serverUrl).commit()
     }
 
     fun getCueProgress(cueId: String): CueProgress {
