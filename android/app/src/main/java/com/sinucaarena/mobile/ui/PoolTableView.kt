@@ -1159,12 +1159,12 @@ class PoolTableView(
             canvas.drawPath(reusablePath, strokePaint)
         }
 
-        drawCushionPoly(floatArrayOf(68f, 34f, 472f, 34f, 464f, 48f, 80f, 48f))
-        drawCushionPoly(floatArrayOf(528f, 34f, 932f, 34f, 920f, 48f, 536f, 48f))
-        drawCushionPoly(floatArrayOf(80f, 452f, 464f, 452f, 472f, 466f, 68f, 466f))
-        drawCushionPoly(floatArrayOf(536f, 452f, 920f, 452f, 932f, 466f, 528f, 466f))
-        drawCushionPoly(floatArrayOf(34f, 68f, 48f, 80f, 48f, 420f, 34f, 432f))
-        drawCushionPoly(floatArrayOf(966f, 68f, 966f, 432f, 952f, 420f, 952f, 80f))
+        drawCushionPoly(floatArrayOf(72f, 34f, 472f, 34f, 466f, 48f, 86f, 48f))
+        drawCushionPoly(floatArrayOf(528f, 34f, 928f, 34f, 914f, 48f, 534f, 48f))
+        drawCushionPoly(floatArrayOf(86f, 452f, 466f, 452f, 472f, 466f, 72f, 466f))
+        drawCushionPoly(floatArrayOf(534f, 452f, 914f, 452f, 928f, 466f, 528f, 466f))
+        drawCushionPoly(floatArrayOf(34f, 72f, 48f, 86f, 48f, 414f, 34f, 428f))
+        drawCushionPoly(floatArrayOf(966f, 72f, 966f, 428f, 952f, 414f, 952f, 86f))
 
         val headX = tableToScreenX(48f + (904f * 0.24f))
         strokePaint.color = Color.argb(65, 255, 255, 255)

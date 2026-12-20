@@ -35,12 +35,12 @@ const E_BALL = 0.96;
 const E_WALL = 0.82;
 
 const POCKETS = [
-  { x: PLAY_MIN_X - 5, y: PLAY_MIN_Y - 5, r: 22.5, mouth: 34.0 },
-  { x: TABLE_W * 0.5, y: PLAY_MIN_Y - 8, r: 20.5, mouth: 30.0 },
-  { x: PLAY_MAX_X + 5, y: PLAY_MIN_Y - 5, r: 22.5, mouth: 34.0 },
-  { x: PLAY_MIN_X - 5, y: PLAY_MAX_Y + 5, r: 22.5, mouth: 34.0 },
-  { x: TABLE_W * 0.5, y: PLAY_MAX_Y + 8, r: 20.5, mouth: 30.0 },
-  { x: PLAY_MAX_X + 5, y: PLAY_MAX_Y + 5, r: 22.5, mouth: 34.0 }
+  { x: PLAY_MIN_X - 4, y: PLAY_MIN_Y - 4, r: 25.5, mouth: 38.0 },
+  { x: TABLE_W * 0.5, y: PLAY_MIN_Y - 6, r: 24.5, mouth: 34.0 },
+  { x: PLAY_MAX_X + 4, y: PLAY_MIN_Y - 4, r: 25.5, mouth: 38.0 },
+  { x: PLAY_MIN_X - 4, y: PLAY_MAX_Y + 4, r: 25.5, mouth: 38.0 },
+  { x: TABLE_W * 0.5, y: PLAY_MAX_Y + 6, r: 24.5, mouth: 34.0 },
+  { x: PLAY_MAX_X + 4, y: PLAY_MAX_Y + 4, r: 25.5, mouth: 38.0 }
 ];
 
 function clamp(v: number, lo: number, hi: number): number {

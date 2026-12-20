@@ -32,15 +32,15 @@ struct Pocket {
 };
 
 constexpr std::array<Pocket, 6> POCKETS = {{
-    {PLAY_MIN_X - 4.0f, PLAY_MIN_Y - 4.0f, 22.0f},
-    {TABLE_W * 0.5f,    PLAY_MIN_Y - 9.0f, 20.5f},
-    {PLAY_MAX_X + 4.0f, PLAY_MIN_Y - 4.0f, 22.0f},
-    {PLAY_MIN_X - 4.0f, PLAY_MAX_Y + 4.0f, 22.0f},
-    {TABLE_W * 0.5f,    PLAY_MAX_Y + 9.0f, 20.5f},
-    {PLAY_MAX_X + 4.0f, PLAY_MAX_Y + 4.0f, 22.0f}
+    {PLAY_MIN_X - 4.0f, PLAY_MIN_Y - 4.0f, 25.5f},
+    {TABLE_W * 0.5f,    PLAY_MIN_Y - 6.0f, 24.5f},
+    {PLAY_MAX_X + 4.0f, PLAY_MIN_Y - 4.0f, 25.5f},
+    {PLAY_MIN_X - 4.0f, PLAY_MAX_Y + 4.0f, 25.5f},
+    {TABLE_W * 0.5f,    PLAY_MAX_Y + 6.0f, 24.5f},
+    {PLAY_MAX_X + 4.0f, PLAY_MAX_Y + 4.0f, 25.5f}
 }};
 
-// Quinas de borracha reais (12 cantos arredondados que formam as bocas das 6 caçapas)
+// Quinas suaves alinhadas exatamente com o desenho visual das tabelas (86..466, 534..914 e 86..414)
 struct JawCorner {
     float x;
     float y;
@@ -49,23 +49,23 @@ struct JawCorner {
 
 constexpr std::array<JawCorner, 12> JAW_CORNERS = {{
     // Canto superior esquerdo
-    {PLAY_MIN_X + 30.0f, PLAY_MIN_Y, 4.5f},
-    {PLAY_MIN_X, PLAY_MIN_Y + 30.0f, 4.5f},
+    {PLAY_MIN_X + 38.0f, PLAY_MIN_Y - 2.0f, 1.5f},
+    {PLAY_MIN_X - 2.0f,  PLAY_MIN_Y + 38.0f, 1.5f},
     // Caçapa do meio superior
-    {TABLE_W * 0.5f - 25.0f, PLAY_MIN_Y, 4.5f},
-    {TABLE_W * 0.5f + 25.0f, PLAY_MIN_Y, 4.5f},
+    {TABLE_W * 0.5f - 34.0f, PLAY_MIN_Y - 2.0f, 1.5f},
+    {TABLE_W * 0.5f + 34.0f, PLAY_MIN_Y - 2.0f, 1.5f},
     // Canto superior direito
-    {PLAY_MAX_X - 30.0f, PLAY_MIN_Y, 4.5f},
-    {PLAY_MAX_X, PLAY_MIN_Y + 30.0f, 4.5f},
+    {PLAY_MAX_X - 38.0f, PLAY_MIN_Y - 2.0f, 1.5f},
+    {PLAY_MAX_X + 2.0f,  PLAY_MIN_Y + 38.0f, 1.5f},
     // Canto inferior esquerdo
-    {PLAY_MIN_X + 30.0f, PLAY_MAX_Y, 4.5f},
-    {PLAY_MIN_X, PLAY_MAX_Y - 30.0f, 4.5f},
+    {PLAY_MIN_X + 38.0f, PLAY_MAX_Y + 2.0f, 1.5f},
+    {PLAY_MIN_X - 2.0f,  PLAY_MAX_Y - 38.0f, 1.5f},
     // Caçapa do meio inferior
-    {TABLE_W * 0.5f - 25.0f, PLAY_MAX_Y, 4.5f},
-    {TABLE_W * 0.5f + 25.0f, PLAY_MAX_Y, 4.5f},
+    {TABLE_W * 0.5f - 34.0f, PLAY_MAX_Y + 2.0f, 1.5f},
+    {TABLE_W * 0.5f + 34.0f, PLAY_MAX_Y + 2.0f, 1.5f},
     // Canto inferior direito
-    {PLAY_MAX_X - 30.0f, PLAY_MAX_Y, 4.5f},
-    {PLAY_MAX_X, PLAY_MAX_Y - 30.0f, 4.5f}
+    {PLAY_MAX_X - 38.0f, PLAY_MAX_Y + 2.0f, 1.5f},
+    {PLAY_MAX_X + 2.0f,  PLAY_MAX_Y - 38.0f, 1.5f}
 }};
 
 struct Ball {
@@ -91,13 +91,13 @@ struct EngineState {
 EngineState gState;
 
 bool isInHorizontalRailSegment(float x) {
-    bool leftSeg = (x >= PLAY_MIN_X + 30.0f && x <= TABLE_W * 0.5f - 25.0f);
-    bool rightSeg = (x >= TABLE_W * 0.5f + 25.0f && x <= PLAY_MAX_X - 30.0f);
+    bool leftSeg = (x >= PLAY_MIN_X + 38.0f && x <= TABLE_W * 0.5f - 34.0f);
+    bool rightSeg = (x >= TABLE_W * 0.5f + 34.0f && x <= PLAY_MAX_X - 38.0f);
     return leftSeg || rightSeg;
 }
 
 bool isInVerticalRailSegment(float y) {
-    return (y >= PLAY_MIN_Y + 30.0f && y <= PLAY_MAX_Y - 30.0f);
+    return (y >= PLAY_MIN_Y + 38.0f && y <= PLAY_MAX_Y - 38.0f);
 }
 
 bool isNearAnyPocket(float x, float y) {
