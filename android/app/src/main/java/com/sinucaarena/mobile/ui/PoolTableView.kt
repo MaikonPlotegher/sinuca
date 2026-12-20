@@ -3,7 +3,6 @@ package com.sinucaarena.mobile.ui
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
@@ -29,6 +28,7 @@ import com.sinucaarena.mobile.network.OnlineMatchClient
 import com.sinucaarena.mobile.storage.SecureWalletStore
 import org.json.JSONObject
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -79,16 +79,18 @@ class PoolTableView(
     private var cueStrikeAnim: Float = 0f
     private var spinX: Float = 0f
     private var spinY: Float = 0f
+    private var spinOverlayOpen: Boolean = false
     private var ballsMoving: Boolean = false
     private var lastFrameNanos: Long = 0L
 
-    // Cronômetros e placar
+    // Cronômetros e alerta dos 3 segundos finais
     private var turnTimeLeftSec: Float = 30f
     private var turnDurationSec: Float = 30f
     private var timeAttackLeftSec: Float = 60f
     private var timeAttackScore: Int = 0
     private var timeAttackBallsCleared: Int = 0
     private var timeAttackCombo: Int = 0
+    private var lastCountdownBeepSec: Int = -1
 
     // Jogadores e anúncios na tela
     private var playerNames = arrayOf("Jogador 1", "Jogador 2")
@@ -108,13 +110,19 @@ class PoolTableView(
     // Regiões táteis da tela
     private val settingsBtnRect = RectF()
     private val spinBtnCenter = floatArrayOf(0f, 0f, 0f)
+    private val spinModalRect = RectF()
+    private val spinModalBallCenter = floatArrayOf(0f, 0f, 0f)
+    private val spinModalResetRect = RectF()
     private val powerTrackRect = RectF()
     private val tableOuterRect = RectF()
     private val bottomBarRect = RectF()
+    private var topStripH: Float = 56f
     private var tableScale: Float = 1f
 
     // Gestos
-    private enum class TouchTarget { NONE, SETTINGS_BTN, SPIN_PAD, POWER_TRACK, DRAG_CUE_BALL, TABLE_AIM }
+    private enum class TouchTarget {
+        NONE, SETTINGS_BTN, SPIN_BTN, SPIN_MODAL_BALL, SPIN_MODAL_RESET, POWER_TRACK, DRAG_CUE_BALL, TABLE_AIM
+    }
     private var activeTouch: TouchTarget = TouchTarget.NONE
     private var touchDownX: Float = 0f
     private var touchDownY: Float = 0f
@@ -124,7 +132,7 @@ class PoolTableView(
 
     private val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     private val toneGen = try {
-        ToneGenerator(AudioManager.STREAM_MUSIC, 45)
+        ToneGenerator(AudioManager.STREAM_MUSIC, 50)
     } catch (_: Exception) {
         null
     }
@@ -133,11 +141,10 @@ class PoolTableView(
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-    private val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val solidAimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3f
-        color = Color.argb(215, 255, 255, 255)
-        pathEffect = DashPathEffect(floatArrayOf(15f, 11f), 0f)
+        strokeWidth = 3.2f
+        strokeCap = Paint.Cap.ROUND
     }
     private val reusablePath = Path()
 
@@ -155,10 +162,12 @@ class PoolTableView(
         cueStrikeAnim = 0f
         spinX = 0f
         spinY = 0f
+        spinOverlayOpen = false
         ballsMoving = false
         matchFinished = false
         botThinkTimerSec = -1f
         groupSplashTimerSec = 0f
+        lastCountdownBeepSec = -1
         pocketAnims.clear()
         waitingForOnlineOpponent = false
         waitingForServerShotResult = false
@@ -180,20 +189,20 @@ class PoolTableView(
                 timeAttackBallsCleared = 0
                 timeAttackCombo = 0
                 playerNames = arrayOf(wallet.playerName, "Contra o Tempo")
-                bannerText = "Mate as bolas antes do relógio zerar! (+5s por bola)"
+                bannerText = "Mate bolas antes do tempo acabar (+5s)"
             }
             GameMode.PASS_AND_PLAY -> {
                 playerNames = arrayOf("Jogador 1", "Jogador 2")
-                bannerText = "Vez de Jogador 1 • Mesa Aberta"
+                bannerText = "Vez de Jogador 1"
             }
             GameMode.ARENA_1V1_BOT -> {
                 playerNames = arrayOf(wallet.playerName, "Bot Mestre")
-                bannerText = "Arena 1v1 (100 Moedas) • Sua vez!"
+                bannerText = "Sua vez!"
             }
             GameMode.ARENA_1V1_ONLINE -> {
                 playerNames = arrayOf(wallet.playerName, "Aguardando...")
                 waitingForOnlineOpponent = true
-                bannerText = "Buscando oponente 1v1 (50 moedas)..."
+                bannerText = "Buscando oponente 1v1..."
                 connectOnlineMatch(onlineWsUrl ?: wallet.serverUrl)
             }
         }
@@ -272,6 +281,7 @@ class PoolTableView(
                 wallet.syncAuthoritativeCoins(json.optInt("yourCoins", wallet.coins))
                 turnDurationSec = json.optDouble("turnSeconds", 30.0).toFloat()
                 turnTimeLeftSec = turnDurationSec
+                lastCountdownBeepSec = -1
 
                 json.optJSONArray("balls")?.let { arr ->
                     OnlineMatchClient.jsonArrayToBallsBuffer(arr, ballsBuf)
@@ -285,7 +295,7 @@ class PoolTableView(
                     inHand = true,
                     opening = true
                 )
-                bannerText = "Valendo 100 Moedas! Vez de ${playerNames[rules.currentPlayer]}"
+                bannerText = "Vez de ${playerNames[rules.currentPlayer]}"
             }
             "opponent_aim" -> {
                 if (rules.currentPlayer != localPlayerSlot && !ballsMoving) {
@@ -301,6 +311,7 @@ class PoolTableView(
             }
             "shot_broadcast" -> {
                 waitingForServerShotResult = true
+                spinOverlayOpen = false
                 val angle = json.optDouble("angle", 0.0).toFloat()
                 val power = json.optDouble("power", 0.5).toFloat()
                 val sx = json.optDouble("spinX", 0.0).toFloat()
@@ -335,6 +346,7 @@ class PoolTableView(
                 }
                 turnDurationSec = json.optDouble("turnSeconds", 30.0).toFloat()
                 turnTimeLeftSec = turnDurationSec
+                lastCountdownBeepSec = -1
                 bannerText = json.optString("banner", "")
             }
             "match_over" -> {
@@ -345,18 +357,12 @@ class PoolTableView(
                     wallet.syncAuthoritativeCoins(json.optInt("yourCoins", wallet.coins))
                 }
                 val msg = json.optString("reason", "Fim de partida!")
-                val resultHeader = if (winnerSlot == localPlayerSlot) {
-                    "VITÓRIA! +100 Moedas!\n$msg"
-                } else {
-                    "Fim de Jogo!\n$msg"
-                }
-                bannerText = resultHeader.replace("\n", " • ")
-                postDelayed({ onExitToMenu(resultHeader) }, 2000)
+                bannerText = if (winnerSlot == localPlayerSlot) "VITÓRIA! +100 Moedas!" else msg
+                postDelayed({ onExitToMenu(null) }, 1900)
             }
             "error" -> {
-                val errMsg = json.optString("message", "Erro de conexão.")
                 onlineClient?.disconnect()
-                onExitToMenu("Servidor 1v1: $errMsg")
+                onExitToMenu(null)
             }
         }
         invalidate()
@@ -367,7 +373,7 @@ class PoolTableView(
         val c1 = if (p1Group == BallGroup.SOLIDS) "VERMELHAS" else "AMARELAS"
         groupSplashTitle = "CORES DEFINIDAS!"
         groupSplashSubtitle = "${playerNames[0]}: $c0   •   ${playerNames[1]}: $c1"
-        groupSplashTimerSec = 2.8f
+        groupSplashTimerSec = 2.6f
     }
 
     private fun parseGroup(raw: String): BallGroup = when (raw) {
@@ -403,6 +409,28 @@ class PoolTableView(
         }
     }
 
+    private fun playCountdownWarningTick() {
+        if (wallet.soundEnabled) {
+            try {
+                toneGen?.startTone(ToneGenerator.TONE_PROP_BEEP2, 95)
+            } catch (_: Exception) {
+            }
+        }
+        hapticTick(18)
+    }
+
+    private fun checkThreeSecondWarning(remainingSec: Float) {
+        val secInt = ceil(remainingSec.toDouble()).toInt()
+        if (secInt in 1..3) {
+            if (secInt != lastCountdownBeepSec) {
+                lastCountdownBeepSec = secInt
+                playCountdownWarningTick()
+            }
+        } else if (secInt > 3) {
+            lastCountdownBeepSec = -1
+        }
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         computeLayoutRects(w.toFloat(), h.toFloat())
@@ -410,42 +438,68 @@ class PoolTableView(
 
     private fun computeLayoutRects(w: Float, h: Float) {
         if (w <= 0f || h <= 0f) return
+        topStripH = max(62f, h * 0.115f)
         val sideW = max(72f, w * 0.072f)
-        val bottomH = max(72f, h * 0.16f)
-        val topMargin = max(10f, h * 0.024f)
-
+        val bottomH = max(80f, h * 0.175f)
         val powerRight = wallet.powerBarOnRight
 
-        // Mesa centralizada com folga limpa nas laterais
-        val availW = w - sideW * 2f - 14f
-        val availH = h - bottomH - topMargin - 8f
+        // Botão Config no canto superior direito (ou esquerdo se barra estiver na direita)
+        val cfgSize = min(50f, topStripH - 12f)
+        val cfgTop = (topStripH - cfgSize) * 0.5f
+        val cfgLeft = if (powerRight) 14f else (w - cfgSize - 14f)
+        settingsBtnRect.set(cfgLeft, cfgTop, cfgLeft + cfgSize, cfgTop + cfgSize)
+
+        // Botão de Efeito ao lado do botão de Config e um pouco maior
+        val spinR = cfgSize * 0.56f
+        val spinCx = if (powerRight) {
+            settingsBtnRect.right + spinR + 14f
+        } else {
+            settingsBtnRect.left - spinR - 14f
+        }
+        spinBtnCenter[0] = spinCx
+        spinBtnCenter[1] = topStripH * 0.5f
+        spinBtnCenter[2] = spinR
+
+        // Mesa centralizada entre faixa superior e barra inferior
+        val availW = w - sideW * 2f - 12f
+        val availH = h - topStripH - bottomH - 6f
         tableScale = min(availW / 1000f, availH / 500f)
         val drawW = 1000f * tableScale
         val drawH = 500f * tableScale
-        val tLeft = sideW + 7f + (availW - drawW) * 0.5f
-        val tTop = topMargin + (availH - drawH) * 0.5f
+        val tLeft = sideW + 6f + (availW - drawW) * 0.5f
+        val tTop = topStripH + (availH - drawH) * 0.5f
         tableOuterRect.set(tLeft, tTop, tLeft + drawW, tTop + drawH)
 
-        // Barra de força mais compacta (menor largura e altura) no lado esquerdo por padrão
+        // Barra de força compacta no lado esquerdo por padrão
         val barW = min(56f, sideW - 14f)
-        val barH = drawH * 0.72f
+        val barH = drawH * 0.70f
         val barCenterY = tableOuterRect.centerY()
         val barLeft = if (powerRight) (w - barW - 12f) else 12f
         powerTrackRect.set(barLeft, barCenterY - barH * 0.5f, barLeft + barW, barCenterY + barH * 0.5f)
 
-        // Apenas 1 botão de Configurações (canto superior oposto à barra de força)
-        val cfgSize = min(54f, sideW - 14f)
-        val cfgLeft = if (powerRight) 12f else (w - cfgSize - 12f)
-        settingsBtnRect.set(cfgLeft, topMargin + 4f, cfgLeft + cfgSize, topMargin + 4f + cfgSize)
+        // Barra inferior completa (Perfis com Timer + Aposta no centro)
+        bottomBarRect.set(14f, h - bottomH, w - 14f, h - 6f)
 
-        // Seletor de Efeito no canto inferior direito
-        val spinR = min(30f, sideW * 0.40f)
-        spinBtnCenter[0] = w - spinR - 14f
-        spinBtnCenter[1] = h - spinR - 14f
-        spinBtnCenter[2] = spinR
+        // Aba central ampliada de Efeito (quando aberta)
+        val modalW = min(w * 0.44f, 360f)
+        val modalH = min(h * 0.72f, 340f)
+        spinModalRect.set(
+            w * 0.5f - modalW * 0.5f,
+            h * 0.5f - modalH * 0.5f,
+            w * 0.5f + modalW * 0.5f,
+            h * 0.5f + modalH * 0.5f
+        )
+        val bigSpinR = min(modalW * 0.34f, modalH * 0.33f)
+        spinModalBallCenter[0] = spinModalRect.centerX()
+        spinModalBallCenter[1] = spinModalRect.centerY() - 8f
+        spinModalBallCenter[2] = bigSpinR
 
-        // Barra inferior reservando espaço à direita para o Efeito
-        bottomBarRect.set(sideW + 6f, h - bottomH, w - max(sideW, spinR * 2f + 26f) - 4f, h)
+        spinModalResetRect.set(
+            spinModalRect.centerX() - 62f,
+            spinModalRect.bottom - 44f,
+            spinModalRect.centerX() + 62f,
+            spinModalRect.bottom - 12f
+        )
     }
 
     private fun tableToScreenX(tx: Float): Float = tableOuterRect.left + tx * tableScale
@@ -462,8 +516,24 @@ class PoolTableView(
         }
     }
 
+    private fun isForbiddenTargetBall(ballNum: Int): Boolean {
+        if (ballNum <= 0 || mode == GameMode.TIME_ATTACK) return false
+        val shooter = rules.currentPlayer
+        val group = rules.playerGroups[shooter]
+        return when (group) {
+            BallGroup.OPEN -> !rules.isOpeningBreak && ballNum == 8
+            BallGroup.SOLIDS -> {
+                val rem = rules.countRemainingInGroup(ballsBuf, BallGroup.SOLIDS)
+                if (rem == 0) ballNum != 8 else ballNum !in 1..7
+            }
+            BallGroup.STRIPES -> {
+                val rem = rules.countRemainingInGroup(ballsBuf, BallGroup.STRIPES)
+                if (rem == 0) ballNum != 8 else ballNum !in 9..15
+            }
+        }
+    }
+
     private fun updateSimulation(dt: Float) {
-        // Atualizar animações visuais (queda na caçapa, golpe do taco e banner de cores)
         if (cueStrikeAnim > 0f) {
             cueStrikeAnim = (cueStrikeAnim - dt * 8f).coerceAtLeast(0f)
         }
@@ -502,27 +572,30 @@ class PoolTableView(
 
         if (mode == GameMode.TIME_ATTACK) {
             timeAttackLeftSec -= dt
+            checkThreeSecondWarning(timeAttackLeftSec)
             if (timeAttackLeftSec <= 0f) {
                 timeAttackLeftSec = 0f
                 matchFinished = true
-                val isRecord = wallet.recordTimeAttackScore(timeAttackScore)
+                wallet.recordTimeAttackScore(timeAttackScore)
                 val rewardCoins = (timeAttackBallsCleared * 3).coerceAtMost(45)
                 if (rewardCoins > 0) wallet.addCoins(rewardCoins)
-                val recTag = if (isRecord) " (NOVO RECORDE!)" else ""
-                val msg = "Tempo Esgotado! Pontos: $timeAttackScore$recTag • +$rewardCoins Moedas"
-                bannerText = msg
-                postDelayed({ onExitToMenu(msg) }, 1800)
+                bannerText = "Tempo Esgotado! Pontos: $timeAttackScore (+$rewardCoins Moedas)"
+                postDelayed({ onExitToMenu(null) }, 1800)
             }
             return
         }
 
         turnTimeLeftSec -= dt
+        if (canLocalHumanAct()) {
+            checkThreeSecondWarning(turnTimeLeftSec)
+        }
         if (turnTimeLeftSec <= 0f) {
             if (mode == GameMode.ARENA_1V1_ONLINE) {
                 turnTimeLeftSec = 0f
             } else {
                 val res = rules.onTurnTimeout(playerNames)
                 bannerText = res.statusBanner
+                spinOverlayOpen = false
                 if (ballsBuf[4] < 0.5f) {
                     NativeBridge.nativeRespawnCueBall()
                     NativeBridge.nativeGetBallsState(ballsBuf)
@@ -549,6 +622,7 @@ class PoolTableView(
             cueProgress.turnDurationSeconds().toFloat()
         }
         turnTimeLeftSec = turnDurationSec
+        lastCountdownBeepSec = -1
     }
 
     private fun scheduleBotIfNeeded() {
@@ -601,10 +675,10 @@ class PoolTableView(
                 timeAttackBallsCleared += pottedCount
                 timeAttackScore += gainedScore
                 timeAttackLeftSec += bonusSec
-                bannerText = "+${bonusSec}s! Combo x$timeAttackCombo (+$gainedScore pts)"
+                bannerText = "+${bonusSec}s! Combo x$timeAttackCombo"
             } else {
                 timeAttackCombo = 0
-                bannerText = "Mire rápido antes do tempo acabar!"
+                bannerText = ""
             }
 
             var remainingColored = 0
@@ -639,17 +713,10 @@ class PoolTableView(
 
         if (res.matchEnded) {
             matchFinished = true
-            val finalMsg = if (mode == GameMode.ARENA_1V1_BOT) {
-                if (res.winnerIndex == 0) {
-                    wallet.addCoins(CueCatalog.ARENA_POT_COINS)
-                    "VITÓRIA! Você ganhou +${CueCatalog.ARENA_POT_COINS} Moedas!\n${res.statusBanner}"
-                } else {
-                    "Fim de partida na Arena 1v1!\n${res.statusBanner}"
-                }
-            } else {
-                "Fim de Partida!\n${res.statusBanner}"
+            if (mode == GameMode.ARENA_1V1_BOT && res.winnerIndex == 0) {
+                wallet.addCoins(CueCatalog.ARENA_POT_COINS)
             }
-            postDelayed({ onExitToMenu(finalMsg) }, 2100)
+            postDelayed({ onExitToMenu(null) }, 2000)
             return
         }
 
@@ -659,6 +726,7 @@ class PoolTableView(
 
     private fun fireLocalPlayerShot(power: Float) {
         if (!canLocalHumanAct()) return
+        spinOverlayOpen = false
         val clampedP = power.coerceIn(0.04f, 1.0f)
 
         if (mode == GameMode.ARENA_1V1_ONLINE) {
@@ -690,9 +758,63 @@ class PoolTableView(
         return ((y - innerT) / (innerB - innerT).coerceAtLeast(1f)).coerceIn(0f, 1f)
     }
 
+    private fun updateSpinFromModalTouch(x: Float, y: Float) {
+        val r = spinModalBallCenter[2].coerceAtLeast(1f)
+        var dx = (x - spinModalBallCenter[0]) / r
+        var dy = -(y - spinModalBallCenter[1]) / r
+        val len = hypot(dx, dy)
+        if (len > 1f) {
+            dx /= len
+            dy /= len
+        }
+        spinX = dx
+        spinY = dy
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val x = event.x
         val y = event.y
+
+        // Se a aba central de Efeito estiver aberta, capturar os toques nela e fechar ao clicar fora!
+        if (spinOverlayOpen) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (!spinModalRect.contains(x, y)) {
+                        spinOverlayOpen = false
+                        activeTouch = TouchTarget.NONE
+                        invalidate()
+                        return true
+                    }
+                    if (spinModalResetRect.contains(x, y)) {
+                        activeTouch = TouchTarget.SPIN_MODAL_RESET
+                        return true
+                    }
+                    if (hypot(x - spinModalBallCenter[0], y - spinModalBallCenter[1]) <= spinModalBallCenter[2] * 1.15f) {
+                        activeTouch = TouchTarget.SPIN_MODAL_BALL
+                        updateSpinFromModalTouch(x, y)
+                        invalidate()
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (activeTouch == TouchTarget.SPIN_MODAL_BALL) {
+                        updateSpinFromModalTouch(x, y)
+                        invalidate()
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (activeTouch == TouchTarget.SPIN_MODAL_RESET && spinModalResetRect.contains(x, y)) {
+                        spinX = 0f
+                        spinY = 0f
+                    }
+                    activeTouch = TouchTarget.NONE
+                    invalidate()
+                    return true
+                }
+            }
+            return true
+        }
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -701,9 +823,13 @@ class PoolTableView(
                     invalidate()
                     return true
                 }
+                if (hypot(x - spinBtnCenter[0], y - spinBtnCenter[1]) <= spinBtnCenter[2] * 1.25f) {
+                    activeTouch = TouchTarget.SPIN_BTN
+                    invalidate()
+                    return true
+                }
                 if (!canLocalHumanAct()) return true
 
-                // Barra de força compacta: puxar até o final = 100% da força atual do taco
                 if (powerTrackRect.contains(x, y)) {
                     activeTouch = TouchTarget.POWER_TRACK
                     pullPower01 = computePowerFromTrackY(y)
@@ -711,15 +837,6 @@ class PoolTableView(
                     return true
                 }
 
-                // Seletor de efeito no canto inferior direito
-                if (hypot(x - spinBtnCenter[0], y - spinBtnCenter[1]) <= spinBtnCenter[2] * 1.4f) {
-                    activeTouch = TouchTarget.SPIN_PAD
-                    updateSpinFromTouch(x, y)
-                    invalidate()
-                    return true
-                }
-
-                // Bola na mão: arrastar a bola branca
                 if (mode != GameMode.TIME_ATTACK && rules.ballInHand && ballsBuf[4] > 0.5f) {
                     val cueSx = tableToScreenX(ballsBuf[0])
                     val cueSy = tableToScreenY(ballsBuf[1])
@@ -729,7 +846,6 @@ class PoolTableView(
                     }
                 }
 
-                // Mira na mesa: NÃO pula ao encostar! Toque rápido (sem arrastar) mira no ACTION_UP; arrastar gira suave.
                 if (ballsBuf[4] > 0.5f && tableOuterRect.contains(x, y)) {
                     activeTouch = TouchTarget.TABLE_AIM
                     touchDownX = x
@@ -746,9 +862,6 @@ class PoolTableView(
                 when (activeTouch) {
                     TouchTarget.POWER_TRACK -> {
                         pullPower01 = computePowerFromTrackY(y)
-                    }
-                    TouchTarget.SPIN_PAD -> {
-                        updateSpinFromTouch(x, y)
                     }
                     TouchTarget.DRAG_CUE_BALL -> {
                         val tx = screenToTableX(x)
@@ -792,8 +905,12 @@ class PoolTableView(
                             onOpenSettings { refreshFromSettings() }
                         }
                     }
+                    TouchTarget.SPIN_BTN -> {
+                        if (hypot(x - spinBtnCenter[0], y - spinBtnCenter[1]) <= spinBtnCenter[2] * 1.35f) {
+                            spinOverlayOpen = true
+                        }
+                    }
                     TouchTarget.TABLE_AIM -> {
-                        // Toque rápido (sem manter pressionado arrastando): aponta direto para onde tocou!
                         if (!aimDragged && wallet.tapToAim && ballsBuf[4] > 0.5f) {
                             val cueSx = tableToScreenX(ballsBuf[0])
                             val cueSy = tableToScreenY(ballsBuf[1])
@@ -820,19 +937,6 @@ class PoolTableView(
         return super.onTouchEvent(event)
     }
 
-    private fun updateSpinFromTouch(x: Float, y: Float) {
-        val r = spinBtnCenter[2].coerceAtLeast(1f)
-        var dx = (x - spinBtnCenter[0]) / r
-        var dy = -(y - spinBtnCenter[1]) / r
-        val len = hypot(dx, dy)
-        if (len > 1f) {
-            dx /= len
-            dy /= len
-        }
-        spinX = dx
-        spinY = dy
-    }
-
     private fun notifyOnlineAimThrottled() {
         if (mode != GameMode.ARENA_1V1_ONLINE) return
         val now = System.currentTimeMillis()
@@ -850,35 +954,40 @@ class PoolTableView(
 
         updateSimulation(dt)
 
-        // 1. Fundo amadeirado escuro de salão de sinuca
+        // 1. Fundo de salão amadeirado
         canvas.drawColor(Color.parseColor("#261B16"))
 
-        // 2. Mesa realista (madeira, cantoneiras metálicas, bocais chanfrados e caçapas)
+        // 2. Mesa realista
         drawRealisticPoolTable(canvas)
 
-        // 3. Animação suave das bolas caindo nas caçapas (desenhadas dentro do buraco antes das bolas ativas)
+        // 3. Queda suave na caçapa
         drawPocketDropAnimations(canvas)
 
-        // 4. Guia de mira e Taco sobre a mesa
+        // 4. Mira contínua (branca ou vermelha se bola adversária) + Taco
         if (!ballsMoving && !waitingForOnlineOpponent && !matchFinished && ballsBuf[4] > 0.5f) {
             drawAimAndCueStick(canvas)
         }
 
-        // 5. Bolas ativas (Vermelhas, Amarelas, Branca e 8 Preta)
+        // 5. Bolas ativas
         drawActiveBalls(canvas)
 
-        // 6. Botões laterais de madeira (Home, Settings e Efeito)
-        drawNavAndSpinButtons(canvas)
+        // 6. Faixa superior: Status central + Botão de Efeito ao lado do botão Config
+        drawTopStripControls(canvas)
 
-        // 7. Trilho de Madeira da Barra de Força com o Taco Deslizante
+        // 7. Barra de Força compacta à esquerda
         drawCuePowerTrack(canvas)
 
-        // 8. Barra Inferior: Calhas de Madeira com 7 Bolas + Relógio Central!
-        drawBottomHudAndCentralClock(canvas)
+        // 8. Barra inferior: Perfis quadrados com Timer + Calhas + Aposta da Mesa no centro
+        drawBottomHudAndBetPlaque(canvas)
 
-        // 9. Aviso central animado quando a cor das bolas é definida!
+        // 9. Aviso animado ao definir Vermelhas/Amarelas
         if (groupSplashTimerSec > 0f) {
             drawGroupDefinedOverlay(canvas)
+        }
+
+        // 10. Aba central ampliada de Efeito (minimiza ao clicar fora)
+        if (spinOverlayOpen) {
+            drawExpandedSpinOverlay(canvas)
         }
 
         postInvalidateOnAnimation()
@@ -897,8 +1006,17 @@ class PoolTableView(
         canvas.drawRoundRect(rect, radius, radius, strokePaint)
     }
 
-    private fun drawNavAndSpinButtons(canvas: Canvas) {
-        // Apenas 1 botão limpo de Configurações (ícone de engrenagem)
+    private fun drawTopStripControls(canvas: Canvas) {
+        // Texto curto de status central no topo (sem invadir a mesa)
+        if (bannerText.isNotBlank()) {
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.isFakeBoldText = true
+            textPaint.textSize = 16f
+            textPaint.color = Color.parseColor("#EDE0D4")
+            canvas.drawText(bannerText, width * 0.5f, topStripH * 0.62f, textPaint)
+        }
+
+        // Botão de Configurações (⚙)
         drawWoodBox(canvas, settingsBtnRect, 12f)
         val gx = settingsBtnRect.centerX()
         val gy = settingsBtnRect.centerY()
@@ -916,33 +1034,84 @@ class PoolTableView(
             )
         }
 
-        // Seletor 2D de Efeito no canto inferior direito
+        // Botão de Efeito ao lado do Config (um pouco maior)
         val sx = spinBtnCenter[0]
         val sy = spinBtnCenter[1]
         val sr = spinBtnCenter[2]
 
         fillPaint.shader = RadialGradient(
-            sx - sr * 0.3f, sy - sr * 0.3f, sr * 1.3f,
+            sx - sr * 0.3f, sy - sr * 0.3f, sr * 1.35f,
             Color.WHITE, Color.parseColor("#CBD5E1"), Shader.TileMode.CLAMP
         )
         canvas.drawCircle(sx, sy, sr, fillPaint)
         fillPaint.shader = null
 
-        strokePaint.color = Color.parseColor("#A88E7B")
-        strokePaint.strokeWidth = 2.5f
+        strokePaint.color = if (spinOverlayOpen) Color.parseColor("#FACC15") else Color.parseColor("#A88E7B")
+        strokePaint.strokeWidth = 2.8f
         canvas.drawCircle(sx, sy, sr, strokePaint)
 
         strokePaint.color = Color.argb(70, 30, 41, 59)
         strokePaint.strokeWidth = 1.5f
-        canvas.drawLine(sx - sr + 5f, sy, sx + sr - 5f, sy, strokePaint)
-        canvas.drawLine(sx, sy - sr + 5f, sx, sy + sr - 5f, strokePaint)
+        canvas.drawLine(sx - sr + 6f, sy, sx + sr - 6f, sy, strokePaint)
+        canvas.drawLine(sx, sy - sr + 6f, sx, sy + sr - 6f, strokePaint)
 
         fillPaint.color = Color.parseColor("#DC2626")
         canvas.drawCircle(sx + spinX * sr * 0.72f, sy - spinY * sr * 0.72f, sr * 0.22f, fillPaint)
     }
 
+    private fun drawExpandedSpinOverlay(canvas: Canvas) {
+        // Fundo escuro semitransparente (clicar fora fecha!)
+        fillPaint.color = Color.argb(150, 0, 0, 0)
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fillPaint)
+
+        drawWoodBox(canvas, spinModalRect, 20f, "#EAB308")
+
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.isFakeBoldText = true
+        textPaint.textSize = 18f
+        textPaint.color = Color.parseColor("#FDE68A")
+        canvas.drawText("EFEITO NA BRANCA", spinModalRect.centerX(), spinModalRect.top + 30f, textPaint)
+
+        // Bola branca ampliada no centro
+        val bx = spinModalBallCenter[0]
+        val by = spinModalBallCenter[1]
+        val br = spinModalBallCenter[2]
+
+        fillPaint.shader = RadialGradient(
+            bx - br * 0.32f, by - br * 0.32f, br * 1.4f,
+            Color.WHITE, Color.parseColor("#C8C2B8"), Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(bx, by, br, fillPaint)
+        fillPaint.shader = null
+
+        strokePaint.color = Color.parseColor("#7C5841")
+        strokePaint.strokeWidth = 3f
+        canvas.drawCircle(bx, by, br, strokePaint)
+
+        // Linhas guia e anel de limite
+        strokePaint.color = Color.argb(75, 30, 41, 59)
+        strokePaint.strokeWidth = 2f
+        canvas.drawLine(bx - br + 10f, by, bx + br - 10f, by, strokePaint)
+        canvas.drawLine(bx, by - br + 10f, bx, by + br - 10f, strokePaint)
+        canvas.drawCircle(bx, by, br * 0.5f, strokePaint)
+
+        // Ponto vermelho do impacto escolhido
+        val dotX = bx + spinX * br * 0.80f
+        val dotY = by - spinY * br * 0.80f
+        fillPaint.color = Color.parseColor("#DC2626")
+        canvas.drawCircle(dotX, dotY, br * 0.14f, fillPaint)
+        strokePaint.color = Color.WHITE
+        strokePaint.strokeWidth = 2.5f
+        canvas.drawCircle(dotX, dotY, br * 0.14f, strokePaint)
+
+        // Botão Zerar Efeito
+        drawWoodBox(canvas, spinModalResetRect, 10f, "#C89D66")
+        textPaint.textSize = 14f
+        textPaint.color = Color.WHITE
+        canvas.drawText("Zerar", spinModalResetRect.centerX(), spinModalResetRect.centerY() + 5f, textPaint)
+    }
+
     private fun drawRealisticPoolTable(canvas: Canvas) {
-        // Sombra projetada da mesa no chão
         val shadowRect = RectF(
             tableOuterRect.left - 6f, tableOuterRect.top + 8f,
             tableOuterRect.right + 6f, tableOuterRect.bottom + 12f
@@ -950,7 +1119,6 @@ class PoolTableView(
         fillPaint.color = Color.argb(120, 0, 0, 0)
         canvas.drawRoundRect(shadowRect, 28f * tableScale, 28f * tableScale, fillPaint)
 
-        // Moldura de madeira de mogno
         fillPaint.shader = LinearGradient(
             tableOuterRect.left, tableOuterRect.top, tableOuterRect.left, tableOuterRect.bottom,
             Color.parseColor("#6B361B"), Color.parseColor("#421E0D"), Shader.TileMode.CLAMP
@@ -962,7 +1130,6 @@ class PoolTableView(
         strokePaint.strokeWidth = 3f
         canvas.drawRoundRect(tableOuterRect, 24f * tableScale, 24f * tableScale, strokePaint)
 
-        // Pano verde-azulado de torneio
         val clothOuterL = tableToScreenX(34f)
         val clothOuterT = tableToScreenY(34f)
         val clothOuterR = tableToScreenX(966f)
@@ -975,7 +1142,6 @@ class PoolTableView(
         canvas.drawRect(clothOuterL, clothOuterT, clothOuterR, clothOuterB, fillPaint)
         fillPaint.shader = null
 
-        // Tabelas chanfradas (4 segmentos horizontais e 2 verticais deixando a abertura real das 6 caçapas!)
         fillPaint.color = Color.parseColor("#128362")
         strokePaint.color = Color.parseColor("#0B4836")
         strokePaint.strokeWidth = 2f
@@ -993,23 +1159,18 @@ class PoolTableView(
             canvas.drawPath(reusablePath, strokePaint)
         }
 
-        // Tabela superior esquerda e superior direita
         drawCushionPoly(floatArrayOf(68f, 34f, 472f, 34f, 464f, 48f, 80f, 48f))
         drawCushionPoly(floatArrayOf(528f, 34f, 932f, 34f, 920f, 48f, 536f, 48f))
-        // Tabela inferior esquerda e inferior direita
         drawCushionPoly(floatArrayOf(80f, 452f, 464f, 452f, 472f, 466f, 68f, 466f))
         drawCushionPoly(floatArrayOf(536f, 452f, 920f, 452f, 932f, 466f, 528f, 466f))
-        // Tabela esquerda e direita
         drawCushionPoly(floatArrayOf(34f, 68f, 48f, 80f, 48f, 420f, 34f, 432f))
         drawCushionPoly(floatArrayOf(966f, 68f, 966f, 432f, 952f, 420f, 952f, 80f))
 
-        // Linha branca de saída (Head String) e ponto da branca
         val headX = tableToScreenX(48f + (904f * 0.24f))
         strokePaint.color = Color.argb(65, 255, 255, 255)
         strokePaint.strokeWidth = 2f
         canvas.drawLine(headX, tableToScreenY(48f), headX, tableToScreenY(452f), strokePaint)
 
-        // Diamantes na madeira
         fillPaint.color = Color.parseColor("#C7A78B")
         for (i in 1..7) {
             if (i == 4) continue
@@ -1023,20 +1184,17 @@ class PoolTableView(
             drawDiamond(canvas, tableToScreenX(983f), dy, 4.2f * tableScale)
         }
 
-        // Cantoneiras metálicas/couro e buracos profundos das 6 caçapas
         for (idx in pocketCoords.indices) {
             val p = pocketCoords[idx]
             val px = tableToScreenX(p[0])
             val py = tableToScreenY(p[1])
             val pr = p[2] * tableScale
 
-            // Aro metálico externo da caçapa
             fillPaint.color = Color.parseColor("#9E8B7E")
             canvas.drawCircle(px, py, pr * 1.34f, fillPaint)
             fillPaint.color = Color.parseColor("#756256")
             canvas.drawCircle(px, py, pr * 1.16f, fillPaint)
 
-            // Buraco escuro profundo com gradiente interno
             fillPaint.shader = RadialGradient(
                 px + pr * 0.15f, py + pr * 0.15f, pr,
                 Color.parseColor("#241812"), Color.parseColor("#090605"), Shader.TileMode.CLAMP
@@ -1059,11 +1217,9 @@ class PoolTableView(
     private fun drawSingleBallVisual(canvas: Canvas, ballNum: Int, sx: Float, sy: Float, r: Float, alphaFactor: Float = 1f) {
         val alphaInt = (255 * alphaFactor).toInt().coerceIn(0, 255)
 
-        // Sombra suave no pano
         fillPaint.color = Color.argb((85 * alphaFactor).toInt(), 0, 0, 0)
         canvas.drawCircle(sx + r * 0.16f, sy + r * 0.22f, r * 0.98f, fillPaint)
 
-        // Apenas 2 cores de grupo (Vermelha 1..7, Amarela 9..15) + Preta 8 + Branca 0!
         val lightColor: Int
         val baseColor: Int
         val darkColor: Int
@@ -1079,13 +1235,11 @@ class PoolTableView(
                 darkColor = Color.parseColor("#030405")
             }
             ballNum in 1..7 -> {
-                // VERMELHAS
                 lightColor = Color.parseColor("#FF7878")
                 baseColor = Color.parseColor("#D92323")
                 darkColor = Color.parseColor("#6E0B0B")
             }
             else -> {
-                // AMARELAS
                 lightColor = Color.parseColor("#FFF08A")
                 baseColor = Color.parseColor("#F5B700")
                 darkColor = Color.parseColor("#8C5E00")
@@ -1104,7 +1258,6 @@ class PoolTableView(
         fillPaint.alpha = 255
 
         if (ballNum == 8) {
-            // Círculo branco exclusivo para destacar a Bola 8
             fillPaint.color = Color.argb(alphaInt, 248, 250, 252)
             canvas.drawCircle(sx, sy, r * 0.48f, fillPaint)
             textPaint.color = Color.argb(alphaInt, 15, 23, 42)
@@ -1113,12 +1266,10 @@ class PoolTableView(
             textPaint.textAlign = Paint.Align.CENTER
             canvas.drawText("8", sx, sy + r * 0.26f, textPaint)
         } else if (ballNum == 0) {
-            // Pontinho sutil central da bola branca
             fillPaint.color = Color.argb((130 * alphaFactor).toInt(), 180, 40, 40)
             canvas.drawCircle(sx, sy, r * 0.11f, fillPaint)
         }
 
-        // Brilho especular de verniz
         fillPaint.color = Color.argb((95 * alphaFactor).toInt(), 255, 255, 255)
         canvas.drawCircle(sx - r * 0.34f, sy - r * 0.34f, r * 0.23f, fillPaint)
     }
@@ -1163,24 +1314,43 @@ class PoolTableView(
         val cy = tableToScreenY(aimGuideBuf[1])
         val gx = tableToScreenX(aimGuideBuf[2])
         val gy = tableToScreenY(aimGuideBuf[3])
+        val hitIdx = aimGuideBuf[4].toInt()
         val hitFlag = aimGuideBuf[9] > 0.5f
 
-        canvas.drawLine(cx, cy, gx, gy, dashPaint)
+        val forbidden = hitFlag && isForbiddenTargetBall(hitIdx)
+        val aimColor = if (forbidden) Color.parseColor("#EF4444") else Color.argb(235, 255, 255, 255)
 
-        // Bola fantasma tracejada igual à imagem de referência
-        canvas.drawCircle(gx, gy, 13.8f * tableScale, dashPaint)
+        // Linha INTEIRA (contínua) da branca até o impacto
+        solidAimPaint.color = aimColor
+        solidAimPaint.strokeWidth = 3.2f
+        canvas.drawLine(cx, cy, gx, gy, solidAimPaint)
+
+        // Círculo sólido da bola fantasma
+        solidAimPaint.strokeWidth = 2.6f
+        canvas.drawCircle(gx, gy, 13.8f * tableScale, solidAimPaint)
 
         if (hitFlag) {
-            val ox = tableToScreenX(aimGuideBuf[5])
-            val oy = tableToScreenY(aimGuideBuf[6])
-            val hitIdx = aimGuideBuf[4].toInt().coerceIn(1, 15)
-            val tx = tableToScreenX(ballsBuf[hitIdx * 5])
-            val ty = tableToScreenY(ballsBuf[hitIdx * 5 + 1])
+            if (forbidden) {
+                // X vermelho na bola fantasma reforçando que não é a bola do jogador
+                val xr = 6f * tableScale
+                canvas.drawLine(gx - xr, gy - xr, gx + xr, gy + xr, solidAimPaint)
+                canvas.drawLine(gx + xr, gy - xr, gx - xr, gy + xr, solidAimPaint)
+            } else {
+                val ox = tableToScreenX(aimGuideBuf[5])
+                val oy = tableToScreenY(aimGuideBuf[6])
+                val safeIdx = hitIdx.coerceIn(1, 15)
+                val tx = tableToScreenX(ballsBuf[safeIdx * 5])
+                val ty = tableToScreenY(ballsBuf[safeIdx * 5 + 1])
 
-            canvas.drawLine(tx, ty, ox, oy, dashPaint)
-            val dx = tableToScreenX(aimGuideBuf[7])
-            val dy = tableToScreenY(aimGuideBuf[8])
-            canvas.drawLine(gx, gy, dx, dy, dashPaint)
+                solidAimPaint.strokeWidth = 3.4f
+                canvas.drawLine(tx, ty, ox, oy, solidAimPaint)
+
+                val dx = tableToScreenX(aimGuideBuf[7])
+                val dy = tableToScreenY(aimGuideBuf[8])
+                solidAimPaint.color = Color.argb(180, 255, 255, 255)
+                solidAimPaint.strokeWidth = 2.4f
+                canvas.drawLine(gx, gy, dx, dy, solidAimPaint)
+            }
         }
 
         if (mode != GameMode.TIME_ATTACK && rules.ballInHand && canLocalHumanAct()) {
@@ -1189,7 +1359,7 @@ class PoolTableView(
             canvas.drawCircle(cx, cy, 22f * tableScale, strokePaint)
         }
 
-        // Taco realista sobre a mesa
+        // Taco sobre a mesa
         val dirX = cos(aimAngleRad)
         val dirY = sin(aimAngleRad)
         val pullDist = (18f + pullPower01 * 64f - cueStrikeAnim * 12f) * tableScale
@@ -1209,7 +1379,6 @@ class PoolTableView(
         canvas.drawLine(tipX, tipY, buttX, buttY, strokePaint)
         strokePaint.shader = null
 
-        // Virola branca + sola azul na ponta do taco
         strokePaint.color = Color.WHITE
         strokePaint.strokeWidth = 6.5f * tableScale
         canvas.drawLine(tipX, tipY, tipX - dirX * 7f * tableScale, tipY - dirY * 7f * tableScale, strokePaint)
@@ -1252,7 +1421,6 @@ class PoolTableView(
         }
         fillPaint.alpha = 255
 
-        // Taco compacto acompanhando a força até 100% no fundo da barra
         val stickX = powerTrackRect.centerX()
         val tipY = innerT + 4f + pullPower01 * (innerB - innerT - 12f)
         val buttY = min(tipY + (innerB - innerT) * 0.85f, powerTrackRect.bottom - 4f)
@@ -1277,110 +1445,166 @@ class PoolTableView(
         canvas.drawText(pctText, stickX, powerTrackRect.top + 15f, textPaint)
     }
 
-    private fun drawBottomHudAndCentralClock(canvas: Canvas) {
+    private fun drawBottomHudAndBetPlaque(canvas: Canvas) {
         val cx = bottomBarRect.centerX()
         val cy = bottomBarRect.centerY()
 
-        // 1. RELÓGIO CENTRAL (Circular com anel regressivo + segundos no centro)
-        val clockR = min(bottomBarRect.height() * 0.42f, 34f)
-        val clockCenterY = cy - 2f
-
-        val secondsVal: Int
-        val progressRatio: Float
-        if (mode == GameMode.TIME_ATTACK) {
-            secondsVal = timeAttackLeftSec.toInt()
-            progressRatio = (timeAttackLeftSec / 60f).coerceIn(0f, 1f)
-        } else {
-            secondsVal = turnTimeLeftSec.toInt()
-            progressRatio = (turnTimeLeftSec / turnDurationSec.coerceAtLeast(1f)).coerceIn(0f, 1f)
-        }
-
-        // Base de madeira/bronze do relógio central
-        fillPaint.color = Color.parseColor("#18100C")
-        canvas.drawCircle(cx, clockCenterY, clockR + 5f, fillPaint)
-        strokePaint.color = Color.parseColor("#7C5841")
-        strokePaint.strokeWidth = 3f
-        canvas.drawCircle(cx, clockCenterY, clockR + 5f, strokePaint)
-
-        // Anel colorido regressivo do relógio
-        val ringColor = when {
-            secondsVal <= 5 -> Color.parseColor("#EF4444")
-            secondsVal <= 10 -> Color.parseColor("#F59E0B")
-            else -> Color.parseColor("#10B981")
-        }
-        val arcRect = RectF(cx - clockR, clockCenterY - clockR, cx + clockR, clockCenterY + clockR)
-        strokePaint.color = Color.argb(55, 255, 255, 255)
-        strokePaint.strokeWidth = 5.5f
-        canvas.drawArc(arcRect, 0f, 360f, false, strokePaint)
-
-        strokePaint.color = ringColor
-        strokePaint.strokeCap = Paint.Cap.ROUND
-        canvas.drawArc(arcRect, -90f, 360f * progressRatio, false, strokePaint)
+        // 1. CENTRO INFERIOR: APENAS A QUANTIDADE DE APOSTA DA MESA (ou Pontos no Contra o Tempo)
+        val plaqueW = min(bottomBarRect.width() * 0.18f, 165f)
+        val plaqueH = min(bottomBarRect.height() * 0.68f, 52f)
+        val plaqueRect = RectF(cx - plaqueW * 0.5f, cy - plaqueH * 0.5f, cx + plaqueW * 0.5f, cy + plaqueH * 0.5f)
+        drawWoodBox(canvas, plaqueRect, 12f, "#F59E0B")
 
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.isFakeBoldText = true
-        textPaint.textSize = clockR * 0.72f
-        textPaint.color = Color.WHITE
-        canvas.drawText("${secondsVal}s", cx, clockCenterY + clockR * 0.26f, textPaint)
-
-        // Subtítulo abaixo ou ao lado do relógio (Pote ou Pontuação)
-        textPaint.textSize = 14f
-        textPaint.color = Color.parseColor("#FBBF24")
-        val subInfo = when (mode) {
-            GameMode.TIME_ATTACK -> "PONTOS: $timeAttackScore"
-            GameMode.ARENA_1V1_BOT, GameMode.ARENA_1V1_ONLINE -> "POTE: 100 MOEDAS"
-            GameMode.PASS_AND_PLAY -> "2 JOGADORES"
-        }
-        canvas.drawText(subInfo, cx, tableOuterRect.top - 4f, textPaint)
-
         if (mode == GameMode.TIME_ATTACK) {
+            textPaint.textSize = 11f
+            textPaint.color = Color.parseColor("#D6C3B3")
+            canvas.drawText("PONTOS", cx, plaqueRect.top + 17f, textPaint)
+            textPaint.textSize = 19f
+            textPaint.color = Color.parseColor("#FDE047")
+            canvas.drawText("$timeAttackScore", cx, plaqueRect.bottom - 10f, textPaint)
+
+            // Perfil quadrado do jogador na esquerda com o timer do Contra o Tempo!
+            val avSize = min(bottomBarRect.height() - 10f, 64f)
+            val avRect = RectF(bottomBarRect.left + 8f, cy - avSize * 0.5f, bottomBarRect.left + 8f + avSize, cy + avSize * 0.5f)
+            val ratio = (timeAttackLeftSec / 60f).coerceIn(0f, 1f)
+            drawProfileSquareWithTimer(canvas, avRect, true, timeAttackLeftSec.toInt(), ratio)
+
             textPaint.textAlign = Paint.Align.LEFT
-            textPaint.color = Color.parseColor("#EDE0D4")
             textPaint.textSize = 16f
-            canvas.drawText(bannerText, bottomBarRect.left + 16f, cy + 6f, textPaint)
+            textPaint.color = Color.WHITE
+            canvas.drawText(playerNames[0], avRect.right + 12f, cy - 2f, textPaint)
+            textPaint.textSize = 13f
+            textPaint.color = Color.parseColor("#94A3B8")
+            canvas.drawText("Recorde: ${wallet.bestTimeAttackScore}", avRect.right + 12f, cy + 18f, textPaint)
             return
         }
 
-        // 2. Calhas de Madeira com 7 Encaixes para Jogador 1 (esquerda) e Jogador 2 (direita)
-        val trayW = min(bottomBarRect.width() * 0.36f, 310f)
-        drawPlayerTray(
+        if (mode == GameMode.PASS_AND_PLAY) {
+            textPaint.textSize = 11f
+            textPaint.color = Color.parseColor("#D6C3B3")
+            canvas.drawText("TREINO", cx, plaqueRect.top + 17f, textPaint)
+            textPaint.textSize = 17f
+            textPaint.color = Color.parseColor("#93C5FD")
+            canvas.drawText("2 JOGADORES", cx, plaqueRect.bottom - 11f, textPaint)
+        } else {
+            textPaint.textSize = 11f
+            textPaint.color = Color.parseColor("#D6C3B3")
+            canvas.drawText("APOSTA DA MESA", cx, plaqueRect.top + 17f, textPaint)
+            textPaint.textSize = 19f
+            textPaint.color = Color.parseColor("#FBBF24")
+            canvas.drawText("● ${CueCatalog.ARENA_POT_COINS}", cx, plaqueRect.bottom - 10f, textPaint)
+        }
+
+        // 2. Perfis quadrados com Timer + Calhas de 7 Bolas (Jogador 1 à esquerda, Jogador 2 à direita)
+        val sideAvailW = (plaqueRect.left - bottomBarRect.left) - 16f
+        drawPlayerProfileAndTray(
             canvas = canvas,
-            left = bottomBarRect.left + 12f,
+            areaLeft = bottomBarRect.left + 4f,
+            areaWidth = sideAvailW,
             centerY = cy,
-            width = trayW,
             playerIdx = 0,
-            isActive = rules.currentPlayer == 0
+            isActive = rules.currentPlayer == 0,
+            alignRight = false
         )
-        drawPlayerTray(
+        drawPlayerProfileAndTray(
             canvas = canvas,
-            left = bottomBarRect.right - trayW - 12f,
+            areaLeft = plaqueRect.right + 12f,
+            areaWidth = (bottomBarRect.right - plaqueRect.right) - 16f,
             centerY = cy,
-            width = trayW,
             playerIdx = 1,
-            isActive = rules.currentPlayer == 1
+            isActive = rules.currentPlayer == 1,
+            alignRight = true
         )
     }
 
-    private fun drawPlayerTray(
+    private fun drawProfileSquareWithTimer(
         canvas: Canvas,
-        left: Float,
-        centerY: Float,
-        width: Float,
-        playerIdx: Int,
-        isActive: Boolean
+        rect: RectF,
+        isActive: Boolean,
+        secondsLeft: Int,
+        progressRatio: Float
     ) {
-        val group = rules.playerGroups[playerIdx]
-        val rackH = 22f
-        val rackTop = centerY - rackH - 4f
-        val rackRect = RectF(left, rackTop, left + width, rackTop + rackH)
+        // Fundo do quadrado da foto de perfil
+        fillPaint.color = if (isActive) Color.parseColor("#2A1B12") else Color.parseColor("#1B120D")
+        canvas.drawRoundRect(rect, 10f, 10f, fillPaint)
 
-        // Base de madeira da calha com brilho se for a vez do jogador
+        // Silhueta estilizada da foto do jogador
+        val cx = rect.centerX()
+        val cy = rect.centerY() - 5f
+        val headR = rect.width() * 0.17f
+        fillPaint.color = if (isActive) Color.parseColor("#F3DEC0") else Color.parseColor("#756256")
+        canvas.drawCircle(cx, cy - headR * 0.4f, headR, fillPaint)
+        canvas.drawArc(
+            RectF(cx - headR * 1.6f, cy + headR * 0.7f, cx + headR * 1.6f, cy + headR * 2.5f),
+            180f, 180f, true, fillPaint
+        )
+
+        // Moldura padrão do quadrado
+        strokePaint.strokeWidth = 3f
+        strokePaint.color = Color.parseColor("#6E4A35")
+        canvas.drawRoundRect(rect, 10f, 10f, strokePaint)
+
+        // TIMER NO QUADRADO DO PERFIL DO JOGADOR ATIVO!
+        if (isActive) {
+            val timerColor = when {
+                secondsLeft <= 3 -> Color.parseColor("#EF4444")
+                secondsLeft <= 10 -> Color.parseColor("#F59E0B")
+                else -> Color.parseColor("#10B981")
+            }
+
+            // Borda luminosa + barra regressiva na base do quadrado do perfil
+            strokePaint.strokeWidth = 3.5f
+            strokePaint.color = timerColor
+            canvas.drawRoundRect(rect, 10f, 10f, strokePaint)
+
+            val barH = 7f
+            val barRect = RectF(rect.left + 4f, rect.bottom - barH - 3f, rect.left + 4f + (rect.width() - 8f) * progressRatio, rect.bottom - 3f)
+            fillPaint.color = timerColor
+            canvas.drawRoundRect(barRect, 3f, 3f, fillPaint)
+
+            // Selo numérico dos segundos no canto superior do quadrado de perfil
+            val badgeRect = RectF(rect.right - 30f, rect.top - 4f, rect.right + 4f, rect.top + 16f)
+            fillPaint.color = timerColor
+            canvas.drawRoundRect(badgeRect, 6f, 6f, fillPaint)
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.isFakeBoldText = true
+            textPaint.textSize = 11.5f
+            textPaint.color = Color.WHITE
+            canvas.drawText("${secondsLeft}s", badgeRect.centerX(), badgeRect.bottom - 4f, textPaint)
+        }
+    }
+
+    private fun drawPlayerProfileAndTray(
+        canvas: Canvas,
+        areaLeft: Float,
+        areaWidth: Float,
+        centerY: Float,
+        playerIdx: Int,
+        isActive: Boolean,
+        alignRight: Boolean
+    ) {
+        val avSize = min(bottomBarRect.height() - 10f, 62f)
+        val avLeft = if (alignRight) (areaLeft + areaWidth - avSize) else areaLeft
+        val avRect = RectF(avLeft, centerY - avSize * 0.5f, avLeft + avSize, centerY + avSize * 0.5f)
+
+        val ratio = (turnTimeLeftSec / turnDurationSec.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        drawProfileSquareWithTimer(canvas, avRect, isActive, turnTimeLeftSec.toInt(), ratio)
+
+        val contentLeft = if (alignRight) areaLeft else (avRect.right + 10f)
+        val contentW = (areaWidth - avSize - 10f).coerceAtLeast(90f)
+        val group = rules.playerGroups[playerIdx]
+
+        // Calha de 7 bolas de madeira
+        val rackH = 22f
+        val rackTop = centerY - rackH - 2f
+        val rackRect = RectF(contentLeft, rackTop, contentLeft + contentW, rackTop + rackH)
         drawWoodBox(canvas, rackRect, 8f, if (isActive) "#10B981" else "#6E4A35")
 
-        val slotW = width / 7f
-        val ballR = min(slotW * 0.38f, 11f)
+        val slotW = contentW / 7f
+        val ballR = min(slotW * 0.38f, 10.5f)
 
-        // Descobrir bolas restantes deste grupo
         val remainingBalls = mutableListOf<Int>()
         when (group) {
             BallGroup.SOLIDS -> {
@@ -1395,23 +1619,17 @@ class PoolTableView(
         }
 
         for (slot in 0 until 7) {
-            val sx = left + slotW * (slot + 0.5f)
-            val sy = rackTop + rackH * 0.45f
-            // Entalhe escuro do encaixe na madeira
+            val sx = contentLeft + slotW * (slot + 0.5f)
+            val sy = rackTop + rackH * 0.48f
             fillPaint.color = Color.parseColor("#21120B")
-            canvas.drawCircle(sx, sy, ballR * 0.92f, fillPaint)
-
+            canvas.drawCircle(sx, sy, ballR * 0.90f, fillPaint)
             if (slot < remainingBalls.size) {
-                drawSingleBallVisual(canvas, remainingBalls[slot], sx, sy - 2f, ballR, 1f)
+                drawSingleBallVisual(canvas, remainingBalls[slot], sx, sy - 1.5f, ballR, 1f)
             }
         }
 
-        // Ícone de avatar + Nome + Cor Definida abaixo da calha
-        val infoY = rackRect.bottom + 20f
-        fillPaint.color = if (isActive) Color.parseColor("#EDE0D4") else Color.parseColor("#6E5D53")
-        canvas.drawCircle(left + 14f, infoY - 7f, 6f, fillPaint)
-        canvas.drawArc(RectF(left + 5f, infoY, left + 23f, infoY + 14f), 180f, 180f, true, fillPaint)
-
+        // Nome do jogador + Indicador de Cor (Vermelhas / Amarelas / Aberta)
+        val textY = rackRect.bottom + 18f
         val groupName: String
         val badgeColor: Int
         when (group) {
@@ -1431,22 +1649,20 @@ class PoolTableView(
 
         textPaint.textAlign = Paint.Align.LEFT
         textPaint.isFakeBoldText = isActive
-        textPaint.textSize = 15f
+        textPaint.textSize = 14.5f
         textPaint.color = if (isActive) Color.WHITE else Color.parseColor("#A8988E")
-        canvas.drawText(playerNames[playerIdx], left + 30f, infoY + 3f, textPaint)
+        canvas.drawText(playerNames[playerIdx], contentLeft + 2f, textY, textPaint)
 
-        // Bolinha indicadora da cor do jogador ao lado do nome
-        fillPaint.color = badgeColor
-        canvas.drawCircle(left + width - 92f, infoY - 2f, 6.5f, fillPaint)
-        textPaint.textSize = 13f
+        textPaint.textAlign = Paint.Align.RIGHT
         textPaint.isFakeBoldText = true
+        textPaint.textSize = 12.5f
         textPaint.color = badgeColor
-        canvas.drawText(groupName, left + width - 80f, infoY + 3f, textPaint)
+        canvas.drawText("● $groupName", contentLeft + contentW - 2f, textY, textPaint)
     }
 
     private fun drawGroupDefinedOverlay(canvas: Canvas) {
         val boxW = min(width * 0.62f, 560f)
-        val boxH = 88f
+        val boxH = 84f
         val rect = RectF(
             width * 0.5f - boxW * 0.5f,
             tableOuterRect.centerY() - boxH * 0.5f,
@@ -1462,12 +1678,12 @@ class PoolTableView(
 
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.isFakeBoldText = true
-        textPaint.textSize = 23f
+        textPaint.textSize = 22f
         textPaint.color = Color.parseColor("#FDE047")
-        canvas.drawText(groupSplashTitle, rect.centerX(), rect.top + 34f, textPaint)
+        canvas.drawText(groupSplashTitle, rect.centerX(), rect.top + 33f, textPaint)
 
-        textPaint.textSize = 17f
+        textPaint.textSize = 16.5f
         textPaint.color = Color.WHITE
-        canvas.drawText(groupSplashSubtitle, rect.centerX(), rect.top + 66f, textPaint)
+        canvas.drawText(groupSplashSubtitle, rect.centerX(), rect.top + 63f, textPaint)
     }
 }
