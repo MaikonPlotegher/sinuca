@@ -9,8 +9,8 @@ enum class GameMode {
 
 enum class BallGroup {
     OPEN,
-    SOLIDS,  // Lisas 1..7
-    STRIPES  // Listradas 9..15
+    SOLIDS,  // Grupo Vermelho (1..7)
+    STRIPES  // Grupo Amarelo (9..15)
 }
 
 data class CueSpec(
@@ -42,53 +42,53 @@ object CueCatalog {
     val ALL_CUES: List<CueSpec> = listOf(
         CueSpec(
             id = "classic",
-            name = "Taco Aprendiz",
+            name = "Taco Mogno Clássico",
             price = 0,
             baseForce = 3,
             baseSpin = 2,
             baseTempo = 3,
-            primaryColor = 0xFFC69355.toInt(),
-            accentColor = 0xFF38BDF8.toInt()
+            primaryColor = 0xFF6D3B1A.toInt(),
+            accentColor = 0xFFEAD2A8.toInt()
         ),
         CueSpec(
             id = "emerald",
-            name = "Taco Esmeralda",
+            name = "Taco Esmeralda Real",
             price = 120,
             baseForce = 4,
             baseSpin = 4,
             baseTempo = 4,
-            primaryColor = 0xFF10B981.toInt(),
-            accentColor = 0xFFA7F3D0.toInt()
+            primaryColor = 0xFF0F766E.toInt(),
+            accentColor = 0xFF6EE7B7.toInt()
         ),
         CueSpec(
             id = "thunder",
-            name = "Taco Trovão",
+            name = "Taco Safira Trovão",
             price = 260,
             baseForce = 6,
             baseSpin = 5,
             baseTempo = 5,
-            primaryColor = 0xFF2563EB.toInt(),
-            accentColor = 0xFFFACC15.toInt()
+            primaryColor = 0xFF1D4ED8.toInt(),
+            accentColor = 0xFFFDE047.toInt()
         ),
         CueSpec(
             id = "imperial",
-            name = "Taco Imperial",
+            name = "Taco Ouro Imperial",
             price = 450,
             baseForce = 7,
             baseSpin = 7,
             baseTempo = 7,
-            primaryColor = 0xFF7C3AED.toInt(),
-            accentColor = 0xFFF59E0B.toInt()
+            primaryColor = 0xFFB45309.toInt(),
+            accentColor = 0xFFFEF08A.toInt()
         ),
         CueSpec(
             id = "phoenix",
-            name = "Taco Fênix",
+            name = "Taco Rubi Fênix",
             price = 750,
             baseForce = 9,
             baseSpin = 8,
             baseTempo = 8,
-            primaryColor = 0xFFDC2626.toInt(),
-            accentColor = 0xFFFDE047.toInt()
+            primaryColor = 0xFFB91C1C.toInt(),
+            accentColor = 0xFFFACC15.toInt()
         )
     )
 

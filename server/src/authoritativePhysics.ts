@@ -24,22 +24,23 @@ export interface AuthoritativeBoard {
 
 const TABLE_W = 1000;
 const TABLE_H = 500;
-const PLAY_MIN_X = 44;
-const PLAY_MAX_X = TABLE_W - 44;
-const PLAY_MIN_Y = 44;
-const PLAY_MAX_Y = TABLE_H - 44;
-const BALL_R = 14.0;
-const FRICTION = 255.0;
-const E_BALL = 0.95;
-const E_WALL = 0.79;
+const PLAY_MIN_X = 48;
+const PLAY_MAX_X = TABLE_W - 48;
+const PLAY_MIN_Y = 48;
+const PLAY_MAX_Y = TABLE_H - 48;
+const BALL_R = 13.8;
+const ROLL_FRICTION = 215.0;
+const SLIDE_DRAG = 0.85;
+const E_BALL = 0.955;
+const E_WALL = 0.80;
 
 const POCKETS = [
-  { x: PLAY_MIN_X - 4, y: PLAY_MIN_Y - 4, r: 27.0 },
-  { x: TABLE_W * 0.5, y: PLAY_MIN_Y - 6, r: 23.5 },
-  { x: PLAY_MAX_X + 4, y: PLAY_MIN_Y - 4, r: 27.0 },
-  { x: PLAY_MIN_X - 4, y: PLAY_MAX_Y + 4, r: 27.0 },
-  { x: TABLE_W * 0.5, y: PLAY_MAX_Y + 6, r: 23.5 },
-  { x: PLAY_MAX_X + 4, y: PLAY_MAX_Y + 4, r: 27.0 }
+  { x: PLAY_MIN_X - 5, y: PLAY_MIN_Y - 5, r: 22.5, mouth: 34.0 },
+  { x: TABLE_W * 0.5, y: PLAY_MIN_Y - 8, r: 20.5, mouth: 30.0 },
+  { x: PLAY_MAX_X + 5, y: PLAY_MIN_Y - 5, r: 22.5, mouth: 34.0 },
+  { x: PLAY_MIN_X - 5, y: PLAY_MAX_Y + 5, r: 22.5, mouth: 34.0 },
+  { x: TABLE_W * 0.5, y: PLAY_MAX_Y + 8, r: 20.5, mouth: 30.0 },
+  { x: PLAY_MAX_X + 5, y: PLAY_MAX_Y + 5, r: 22.5, mouth: 34.0 }
 ];
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -47,7 +48,7 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 function isNearPocket(x: number, y: number): boolean {
-  return POCKETS.some((p) => Math.hypot(x - p.x, y - p.y) < p.r + 9.0);
+  return POCKETS.some((p) => Math.hypot(x - p.x, y - p.y) < p.mouth);
 }
 
 function overlapsOthers(balls: BallState[], ignoreIdx: number, x: number, y: number): boolean {
@@ -173,10 +174,10 @@ export function simulateAndJudgeShot(
   const fLvl = clamp(Math.round(forceLevel), 1, 10);
   const sLvl = clamp(Math.round(spinLevel), 1, 10);
 
-  const maxSpeed = 950 + fLvl * 105;
+  const maxSpeed = 1050 + fLvl * 115;
   const maxSpinCap = 0.25 + sLvl * 0.075;
-  const p = clamp(rawPower01, 0.04, 1.0);
-  const speed = p * maxSpeed;
+  const p = clamp(rawPower01, 0.03, 1.0);
+  const speed = Math.max(75, Math.pow(p, 1.55) * maxSpeed);
 
   const cue = board.balls[0];
   cue.vx = Math.cos(angleRad) * speed;
@@ -202,8 +203,9 @@ export function simulateAndJudgeShot(
       b.y += b.vy * dt;
 
       const sp = Math.hypot(b.vx, b.vy);
-      const ns = Math.max(0, sp - FRICTION * dt);
-      if (ns < 1.8) {
+      const decel = ROLL_FRICTION + sp * SLIDE_DRAG;
+      const ns = Math.max(0, sp - decel * dt);
+      if (ns < 2.2) {
         b.vx = 0;
         b.vy = 0;
       } else {
@@ -212,12 +214,19 @@ export function simulateAndJudgeShot(
       }
 
       for (const pk of POCKETS) {
-        if (Math.hypot(b.x - pk.x, b.y - pk.y) < pk.r) {
+        const dx = pk.x - b.x;
+        const dy = pk.y - b.y;
+        const d = Math.hypot(dx, dy);
+        if (d < pk.r) {
           b.active = false;
           b.vx = 0;
           b.vy = 0;
           pottedSet.add(i);
           break;
+        } else if (d < pk.mouth && d > 0.5) {
+          const pull = 680 * (1 - d / pk.mouth);
+          b.vx += (dx / d) * pull * dt;
+          b.vy += (dy / d) * pull * dt;
         }
       }
       if (!b.active) continue;

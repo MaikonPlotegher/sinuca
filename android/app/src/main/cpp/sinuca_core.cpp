@@ -10,30 +10,33 @@ namespace {
 
 constexpr float TABLE_W = 1000.0f;
 constexpr float TABLE_H = 500.0f;
-constexpr float RAIL_MARGIN = 44.0f;
+constexpr float RAIL_MARGIN = 48.0f;
 constexpr float PLAY_MIN_X = RAIL_MARGIN;
 constexpr float PLAY_MAX_X = TABLE_W - RAIL_MARGIN;
 constexpr float PLAY_MIN_Y = RAIL_MARGIN;
 constexpr float PLAY_MAX_Y = TABLE_H - RAIL_MARGIN;
-constexpr float BALL_R = 14.0f;
-constexpr float FRICTION = 255.0f;
-constexpr float E_BALL = 0.95f;
-constexpr float E_WALL = 0.79f;
+constexpr float BALL_R = 13.8f;
+constexpr float ROLL_FRICTION = 215.0f;
+constexpr float SLIDE_DRAG = 0.85f;
+constexpr float E_BALL = 0.955f;
+constexpr float E_WALL = 0.80f;
 constexpr int NUM_BALLS = 16;
 
 struct Pocket {
     float x;
     float y;
-    float radius;
+    float captureRadius;
+    float mouthRadius;
 };
 
+// 6 caçapas alinhadas aos cantos chanfrados e meios das tabelas
 constexpr std::array<Pocket, 6> POCKETS = {{
-    {PLAY_MIN_X - 4.0f, PLAY_MIN_Y - 4.0f, 27.0f},
-    {TABLE_W * 0.5f,    PLAY_MIN_Y - 6.0f, 23.5f},
-    {PLAY_MAX_X + 4.0f, PLAY_MIN_Y - 4.0f, 27.0f},
-    {PLAY_MIN_X - 4.0f, PLAY_MAX_Y + 4.0f, 27.0f},
-    {TABLE_W * 0.5f,    PLAY_MAX_Y + 6.0f, 23.5f},
-    {PLAY_MAX_X + 4.0f, PLAY_MAX_Y + 4.0f, 27.0f}
+    {PLAY_MIN_X - 5.0f, PLAY_MIN_Y - 5.0f, 22.5f, 34.0f},
+    {TABLE_W * 0.5f,    PLAY_MIN_Y - 8.0f, 20.5f, 30.0f},
+    {PLAY_MAX_X + 5.0f, PLAY_MIN_Y - 5.0f, 22.5f, 34.0f},
+    {PLAY_MIN_X - 5.0f, PLAY_MAX_Y + 5.0f, 22.5f, 34.0f},
+    {TABLE_W * 0.5f,    PLAY_MAX_Y + 8.0f, 20.5f, 30.0f},
+    {PLAY_MAX_X + 5.0f, PLAY_MAX_Y + 5.0f, 22.5f, 34.0f}
 }};
 
 struct Ball {
@@ -43,6 +46,7 @@ struct Ball {
     float vx;
     float vy;
     bool active;
+    int lastPocketIdx;
 };
 
 struct EngineState {
@@ -53,15 +57,16 @@ struct EngineState {
     int firstHitBall = -1;
     uint32_t pottedMaskThisShot = 0;
     int railHitsThisShot = 0;
+    std::array<int, NUM_BALLS> pottedPocketIndex;
 };
 
 EngineState gState;
 
-bool isNearAnyPocket(float x, float y) {
+bool isInsidePocketMouth(float x, float y) {
     for (const auto& p : POCKETS) {
         float dx = x - p.x;
         float dy = y - p.y;
-        if (std::sqrt(dx * dx + dy * dy) < p.radius + 9.0f) {
+        if (dx * dx + dy * dy < p.mouthRadius * p.mouthRadius) {
             return true;
         }
     }
@@ -83,22 +88,22 @@ bool overlapsOtherBalls(int ignoreIdx, float x, float y) {
 
 void setupStandardRack(bool includeCueBall) {
     if (includeCueBall) {
-        gState.balls[0] = {0, PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.23f, TABLE_H * 0.5f, 0.0f, 0.0f, true};
+        gState.balls[0] = {0, PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.24f, TABLE_H * 0.5f, 0.0f, 0.0f, true, -1};
     }
 
-    // Ordem oficial de triângulo Bola 8 (bola 8 no centro da 3ª fileira, cantos alternados lisa/listrada)
+    // Triângulo oficial alternando Grupo 1 (Vermelhas 1..7) e Grupo 2 (Amarelas 9..15) com a 8 Preta no centro
     const int rackOrder[15] = {
         1,
         9, 2,
-        3, 8, 10,
-        11, 4, 12, 5,
-        6, 13, 14, 7, 15
+        10, 8, 3,
+        4, 11, 5, 12,
+        13, 6, 14, 7, 15
     };
 
-    const float apexX = PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.72f;
+    const float apexX = PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.71f;
     const float apexY = TABLE_H * 0.5f;
-    const float rowStepX = BALL_R * 1.755f;
-    const float colStepY = BALL_R * 2.04f;
+    const float rowStepX = BALL_R * 1.75f;
+    const float colStepY = BALL_R * 2.03f;
 
     int idx = 0;
     for (int row = 0; row < 5; ++row) {
@@ -106,7 +111,7 @@ void setupStandardRack(bool includeCueBall) {
             int ballNum = rackOrder[idx++];
             float bx = apexX + row * rowStepX;
             float by = apexY + (col - row * 0.5f) * colStepY;
-            gState.balls[ballNum] = {ballNum, bx, by, 0.0f, 0.0f, true};
+            gState.balls[ballNum] = {ballNum, bx, by, 0.0f, 0.0f, true, -1};
         }
     }
 
@@ -114,9 +119,10 @@ void setupStandardRack(bool includeCueBall) {
     gState.pottedMaskThisShot = 0;
     gState.railHitsThisShot = 0;
     gState.spinPending = false;
+    gState.pottedPocketIndex.fill(-1);
 }
 
-// ================= SHA-256 & HMAC Nativo para Cofre Local =================
+// ================= SHA-256 & HMAC Nativo =================
 
 struct Sha256Ctx {
     uint32_t state[8];
@@ -220,15 +226,12 @@ void sha256Final(Sha256Ctx& ctx, uint8_t hash[32]) {
 }
 
 std::string computeWalletHmacHex(const std::string& message) {
-    // Chave derivada dinamicamente por XOR para não aparecer como string literal no binário .so
     const uint8_t maskedKey[32] = {
         0xf6,0xcc,0xcb,0xd0,0xc6,0xc4,0xfa,0xe4,0xd7,0xc0,0xcb,0xc4,0x95,0x97,0x97,0x93,
         0xee,0xc0,0xdc,0xf3,0xc4,0xd0,0xc9,0xd1,0xfa,0xf6,0xc0,0xc6,0x94,0x9c,0x9d,0x84
     };
     uint8_t keyBlock[64] = {0};
-    for (int i = 0; i < 32; ++i) {
-        keyBlock[i] = maskedKey[i] ^ 0xA5;
-    }
+    for (int i = 0; i < 32; ++i) keyBlock[i] = maskedKey[i] ^ 0xA5;
 
     uint8_t oKeyPad[64], iKeyPad[64];
     for (int i = 0; i < 64; ++i) {
@@ -271,9 +274,11 @@ int stepSubframe(float dt) {
         b.x += b.vx * dt;
         b.y += b.vy * dt;
 
+        // Atrito realista de duas fases: arrasto proporcional em alta velocidade + rolamento suave até parar
         float speed = std::sqrt(b.vx * b.vx + b.vy * b.vy);
-        float newSpeed = std::max(0.0f, speed - FRICTION * dt);
-        if (newSpeed < 1.8f) {
+        float decel = ROLL_FRICTION + speed * SLIDE_DRAG;
+        float newSpeed = std::max(0.0f, speed - decel * dt);
+        if (newSpeed < 2.2f) {
             b.vx = 0.0f;
             b.vy = 0.0f;
         } else {
@@ -282,52 +287,74 @@ int stepSubframe(float dt) {
             b.vy *= ratio;
         }
 
-        // Checar caçapas
-        for (const auto& p : POCKETS) {
-            float dx = b.x - p.x;
-            float dy = b.y - p.y;
-            if (dx * dx + dy * dy < p.radius * p.radius) {
+        // Checar aproximação e queda natural nas 6 caçapas (funil gravitacional na borda do buraco)
+        for (int pIdx = 0; pIdx < 6; ++pIdx) {
+            const auto& p = POCKETS[pIdx];
+            float dx = p.x - b.x;
+            float dy = p.y - b.y;
+            float distSq = dx * dx + dy * dy;
+
+            if (distSq < p.captureRadius * p.captureRadius) {
                 b.active = false;
                 b.vx = 0.0f;
                 b.vy = 0.0f;
+                b.x = p.x;
+                b.y = p.y;
+                b.lastPocketIdx = pIdx;
+                gState.pottedPocketIndex[i] = pIdx;
                 gState.pottedMaskThisShot |= (1u << i);
-                maxImpact = std::max(maxImpact, 200);
+                maxImpact = std::max(maxImpact, 210);
                 break;
+            } else if (distSq < p.mouthRadius * p.mouthRadius) {
+                // Puxa suavemente a bola quando ela já entrou na boca chanfrada da caçapa
+                float dist = std::sqrt(distSq);
+                if (dist > 0.5f) {
+                    float pull = 680.0f * (1.0f - dist / p.mouthRadius);
+                    b.vx += (dx / dist) * pull * dt;
+                    b.vy += (dy / dist) * pull * dt;
+                }
             }
         }
         if (!b.active) continue;
 
-        // Colisão com tabelas (com efeito lateral spinX na bola branca)
-        bool nearP = isNearAnyPocket(b.x, b.y);
+        // Colisão com tabelas (respeitando a abertura das bocas das caçapas)
+        bool inMouth = isInsidePocketMouth(b.x, b.y);
         bool hitWall = false;
-        if (b.x < PLAY_MIN_X + BALL_R && (!nearP || b.x < PLAY_MIN_X - BALL_R * 1.5f)) {
-            b.x = PLAY_MIN_X + BALL_R;
-            b.vx = std::abs(b.vx) * E_WALL;
-            b.vy = b.vy * E_WALL + (i == 0 ? gState.cueSpinX * 140.0f : 0.0f);
-            hitWall = true;
-        } else if (b.x > PLAY_MAX_X - BALL_R && (!nearP || b.x > PLAY_MAX_X + BALL_R * 1.5f)) {
-            b.x = PLAY_MAX_X - BALL_R;
-            b.vx = -std::abs(b.vx) * E_WALL;
-            b.vy = b.vy * E_WALL - (i == 0 ? gState.cueSpinX * 140.0f : 0.0f);
-            hitWall = true;
-        }
 
-        if (b.y < PLAY_MIN_Y + BALL_R && (!nearP || b.y < PLAY_MIN_Y - BALL_R * 1.5f)) {
-            b.y = PLAY_MIN_Y + BALL_R;
-            b.vy = std::abs(b.vy) * E_WALL;
-            b.vx = b.vx * E_WALL - (i == 0 ? gState.cueSpinX * 140.0f : 0.0f);
-            hitWall = true;
-        } else if (b.y > PLAY_MAX_Y - BALL_R && (!nearP || b.y > PLAY_MAX_Y + BALL_R * 1.5f)) {
-            b.y = PLAY_MAX_Y - BALL_R;
-            b.vy = -std::abs(b.vy) * E_WALL;
-            b.vx = b.vx * E_WALL + (i == 0 ? gState.cueSpinX * 140.0f : 0.0f);
-            hitWall = true;
+        if (!inMouth) {
+            if (b.x < PLAY_MIN_X + BALL_R) {
+                b.x = PLAY_MIN_X + BALL_R;
+                b.vx = std::abs(b.vx) * E_WALL;
+                b.vy = b.vy * E_WALL + (i == 0 ? gState.cueSpinX * 135.0f : 0.0f);
+                hitWall = true;
+            } else if (b.x > PLAY_MAX_X - BALL_R) {
+                b.x = PLAY_MAX_X - BALL_R;
+                b.vx = -std::abs(b.vx) * E_WALL;
+                b.vy = b.vy * E_WALL - (i == 0 ? gState.cueSpinX * 135.0f : 0.0f);
+                hitWall = true;
+            }
+
+            if (b.y < PLAY_MIN_Y + BALL_R) {
+                b.y = PLAY_MIN_Y + BALL_R;
+                b.vy = std::abs(b.vy) * E_WALL;
+                b.vx = b.vx * E_WALL - (i == 0 ? gState.cueSpinX * 135.0f : 0.0f);
+                hitWall = true;
+            } else if (b.y > PLAY_MAX_Y - BALL_R) {
+                b.y = PLAY_MAX_Y - BALL_R;
+                b.vy = -std::abs(b.vy) * E_WALL;
+                b.vx = b.vx * E_WALL + (i == 0 ? gState.cueSpinX * 135.0f : 0.0f);
+                hitWall = true;
+            }
+        } else {
+            // Limite externo de segurança dentro do fundo da caçapa para nunca escapar da mesa
+            b.x = std::clamp(b.x, PLAY_MIN_X - 18.0f, PLAY_MAX_X + 18.0f);
+            b.y = std::clamp(b.y, PLAY_MIN_Y - 18.0f, PLAY_MAX_Y + 18.0f);
         }
 
         if (hitWall) {
             if (i == 0) gState.cueSpinX *= 0.45f;
             gState.railHitsThisShot++;
-            maxImpact = std::max(maxImpact, std::min(150, int(speed * 0.12f)));
+            maxImpact = std::max(maxImpact, std::min(150, int(speed * 0.11f)));
         }
     }
 
@@ -368,18 +395,17 @@ int stepSubframe(float dt) {
                 gState.firstHitBall = (i == 0) ? j : i;
             }
 
-            // Aplicar efeito vertical (follow / draw) da branca no primeiro choque
             if (i == 0 && gState.spinPending) {
-                a.vx += nx * gState.cueSpinY * vrel * 0.58f;
-                a.vy += ny * gState.cueSpinY * vrel * 0.58f;
+                a.vx += nx * gState.cueSpinY * vrel * 0.55f;
+                a.vy += ny * gState.cueSpinY * vrel * 0.55f;
                 gState.spinPending = false;
             } else if (j == 0 && gState.spinPending) {
-                b.vx -= nx * gState.cueSpinY * vrel * 0.58f;
-                b.vy -= ny * gState.cueSpinY * vrel * 0.58f;
+                b.vx -= nx * gState.cueSpinY * vrel * 0.55f;
+                b.vy -= ny * gState.cueSpinY * vrel * 0.55f;
                 gState.spinPending = false;
             }
 
-            maxImpact = std::max(maxImpact, std::min(190, int(vrel * 0.16f)));
+            maxImpact = std::max(maxImpact, std::min(190, int(vrel * 0.15f)));
         }
     }
 
@@ -399,17 +425,17 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativeResetRack(
 JNIEXPORT jboolean JNICALL
 Java_com_sinucaarena_mobile_engine_NativeBridge_nativeRespawnCueBall(
         JNIEnv* /*env*/, jobject /*thiz*/) {
-    float baseX = PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.23f;
+    float baseX = PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.24f;
     float baseY = TABLE_H * 0.5f;
     for (int step = 0; step < 50; ++step) {
         float offsetY = ((step % 2 == 0) ? 1.0f : -1.0f) * float(step / 2) * (BALL_R * 2.1f);
         float cy = std::clamp(baseY + offsetY, PLAY_MIN_Y + BALL_R + 4.0f, PLAY_MAX_Y - BALL_R - 4.0f);
         if (!overlapsOtherBalls(0, baseX, cy)) {
-            gState.balls[0] = {0, baseX, cy, 0.0f, 0.0f, true};
+            gState.balls[0] = {0, baseX, cy, 0.0f, 0.0f, true, -1};
             return JNI_TRUE;
         }
     }
-    gState.balls[0] = {0, baseX, baseY, 0.0f, 0.0f, true};
+    gState.balls[0] = {0, baseX, baseY, 0.0f, 0.0f, true, -1};
     return JNI_TRUE;
 }
 
@@ -418,11 +444,11 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativePlaceCueBall(
         JNIEnv* /*env*/, jobject /*thiz*/, jfloat x, jfloat y, jboolean behindHeadString) {
     float maxX = behindHeadString
             ? (PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.26f)
-            : (PLAY_MAX_X - BALL_R - 2.0f);
-    float cx = std::clamp(float(x), PLAY_MIN_X + BALL_R + 2.0f, maxX);
-    float cy = std::clamp(float(y), PLAY_MIN_Y + BALL_R + 2.0f, PLAY_MAX_Y - BALL_R - 2.0f);
+            : (PLAY_MAX_X - BALL_R - 4.0f);
+    float cx = std::clamp(float(x), PLAY_MIN_X + BALL_R + 4.0f, maxX);
+    float cy = std::clamp(float(y), PLAY_MIN_Y + BALL_R + 4.0f, PLAY_MAX_Y - BALL_R - 4.0f);
 
-    if (isNearAnyPocket(cx, cy) || overlapsOtherBalls(0, cx, cy)) {
+    if (isInsidePocketMouth(cx, cy) || overlapsOtherBalls(0, cx, cy)) {
         return JNI_FALSE;
     }
 
@@ -445,11 +471,13 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativeShoot(
     int clampedForce = std::clamp(int(forceLevel), 1, 10);
     int clampedSpinLvl = std::clamp(int(spinLevel), 1, 10);
 
-    float maxSpeed = 950.0f + float(clampedForce) * 105.0f;
+    // Curva progressiva exponencial (1.55) para controle fino em tacadas leves e explosão em 100%
+    float maxSpeed = 1050.0f + float(clampedForce) * 115.0f;
     float maxSpinCap = 0.25f + float(clampedSpinLvl) * 0.075f;
 
-    float p = std::clamp(float(power01), 0.04f, 1.0f);
-    float speed = p * maxSpeed;
+    float rawP = std::clamp(float(power01), 0.03f, 1.0f);
+    float curvedP = std::pow(rawP, 1.55f);
+    float speed = std::max(75.0f, curvedP * maxSpeed);
 
     cue.vx = std::cos(angleRad) * speed;
     cue.vy = std::sin(angleRad) * speed;
@@ -460,13 +488,14 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativeShoot(
     gState.firstHitBall = -1;
     gState.pottedMaskThisShot = 0;
     gState.railHitsThisShot = 0;
+    gState.pottedPocketIndex.fill(-1);
 }
 
 JNIEXPORT jint JNICALL
 Java_com_sinucaarena_mobile_engine_NativeBridge_nativeStepPhysics(
         JNIEnv* /*env*/, jobject /*thiz*/, jfloat elapsedSeconds) {
     float clampedElapsed = std::clamp(float(elapsedSeconds), 0.001f, 0.05f);
-    const int substeps = 4;
+    const int substeps = 5;
     float subDt = clampedElapsed / float(substeps);
     int peakImpact = 0;
 
@@ -493,7 +522,8 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativeGetBallsState(
         const Ball& b = gState.balls[i];
         temp[i * 5 + 0] = b.x;
         temp[i * 5 + 1] = b.y;
-        temp[i * 5 + 2] = b.vx;
+        // Quando inativa, passamos em vx o índice da caçapa onde caiu para animar a queda suave!
+        temp[i * 5 + 2] = b.active ? b.vx : float(gState.pottedPocketIndex[i]);
         temp[i * 5 + 3] = b.vy;
         temp[i * 5 + 4] = b.active ? 1.0f : 0.0f;
     }
@@ -527,11 +557,6 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativeGetPottedMask(
     return jint(gState.pottedMaskThisShot);
 }
 
-/**
- * Calcula guia curta e justa de mira (sem estender rebotes infinitos pela mesa).
- * outGuide[0..9]: [cueX, cueY, ghostX, ghostY, hitBallNum (-1 se tabela),
- *                  objEndX, objEndY, cueDeflectEndX, cueDeflectEndY, hitFlag]
- */
 JNIEXPORT void JNICALL
 Java_com_sinucaarena_mobile_engine_NativeBridge_nativeComputeAimGuide(
         JNIEnv* env, jobject /*thiz*/, jfloat angleRad, jfloatArray outGuide) {
@@ -547,7 +572,6 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativeComputeAimGuide(
     float tMin = 2000.0f;
     int hitBallIdx = -1;
 
-    // Interseção com bolas ativas
     for (int i = 1; i < NUM_BALLS; ++i) {
         const Ball& b = gState.balls[i];
         if (!b.active) continue;
@@ -564,7 +588,6 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativeComputeAimGuide(
         }
     }
 
-    // Interseção com tabelas
     float tWall = 2000.0f;
     if (dx > 1e-4f) tWall = std::min(tWall, (PLAY_MAX_X - BALL_R - cue.x) / dx);
     else if (dx < -1e-4f) tWall = std::min(tWall, (PLAY_MIN_X + BALL_R - cue.x) / dx);
@@ -594,14 +617,13 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativeComputeAimGuide(
             nx /= nl;
             ny /= nl;
         }
-        // Guia curta proporcional (62 unidades na bola-alvo e 42 na branca)
         float vn = dx * nx + dy * ny;
         float tx = dx - vn * nx;
         float ty = dy - vn * ny;
-        res[5] = target.x + nx * (58.0f * std::max(0.25f, vn));
-        res[6] = target.y + ny * (58.0f * std::max(0.25f, vn));
-        res[7] = gx + tx * 44.0f;
-        res[8] = gy + ty * 44.0f;
+        res[5] = target.x + nx * (62.0f * std::max(0.25f, vn));
+        res[6] = target.y + ny * (62.0f * std::max(0.25f, vn));
+        res[7] = gx + tx * 45.0f;
+        res[8] = gy + ty * 45.0f;
         res[9] = 1.0f;
     }
 
@@ -632,7 +654,6 @@ Java_com_sinucaarena_mobile_engine_NativeBridge_nativeVerifyWallet(
     std::string expected = computeWalletHmacHex(msg);
     if (expected.size() != sig.size()) return JNI_FALSE;
 
-    // Comparação em tempo constante
     uint8_t diff = 0;
     for (size_t i = 0; i < expected.size(); ++i) {
         diff |= uint8_t(expected[i] ^ sig[i]);

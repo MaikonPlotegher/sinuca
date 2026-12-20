@@ -8,11 +8,13 @@ data class TurnResolution(
     val giveBallInHand: Boolean,
     val matchEnded: Boolean,
     val winnerIndex: Int,
-    val statusBanner: String
+    val statusBanner: String,
+    val newlyDefinedShooterGroup: BallGroup? = null,
+    val newlyDefinedShooterIndex: Int = -1
 )
 
 /**
- * Juiz oficial de regras de Bola 8 para os modos Passa e Joga (2P no mesmo celular) e 1v1 vs Bot.
+ * Juiz oficial de Bola 8 usando 2 cores de grupo (Vermelhas 1..7 vs Amarelas 9..15) + Bola 8 Preta.
  */
 class EightBallRules {
     var currentPlayer: Int = 0
@@ -56,10 +58,6 @@ class EightBallRules {
         isOpeningBreak = opening
     }
 
-    fun onBallPlaced() {
-        // Mantém ballInHand ativo até a tacada sair, mas já posicionada
-    }
-
     fun onTurnTimeout(playerNames: Array<String>): TurnResolution {
         val next = 1 - currentPlayer
         currentPlayer = next
@@ -100,26 +98,25 @@ class EightBallRules {
         val cuePotted = (pottedMask and 1) != 0
         val eightPotted = (pottedMask and (1 shl 8)) != 0
 
-        val pottedSolids = mutableListOf<Int>()
-        val pottedStripes = mutableListOf<Int>()
+        val pottedReds = mutableListOf<Int>()
+        val pottedYellows = mutableListOf<Int>()
         for (num in 1..7) {
-            if ((pottedMask and (1 shl num)) != 0) pottedSolids.add(num)
+            if ((pottedMask and (1 shl num)) != 0) pottedReds.add(num)
         }
         for (num in 9..15) {
-            if ((pottedMask and (1 shl num)) != 0) pottedStripes.add(num)
+            if ((pottedMask and (1 shl num)) != 0) pottedYellows.add(num)
         }
 
         val shooterGroup = playerGroups[shooter]
-        // Quantas bolas do grupo faltavam ANTES das que acabaram de cair?
         val remainingNow = countRemainingInGroup(ballsBuffer, shooterGroup)
         val pottedOwnCount = when (shooterGroup) {
-            BallGroup.SOLIDS -> pottedSolids.size
-            BallGroup.STRIPES -> pottedStripes.size
+            BallGroup.SOLIDS -> pottedReds.size
+            BallGroup.STRIPES -> pottedYellows.size
             BallGroup.OPEN -> 0
         }
         val wasShootingForEight = shooterGroup != BallGroup.OPEN && (remainingNow == 0 && pottedOwnCount == 0)
 
-        // 1. Verificar se a Bola 8 caiu
+        // 1. Bola 8 Preta encaçapada
         if (eightPotted) {
             matchOver = true
             return if (wasShootingForEight && !cuePotted && firstHitBall == 8) {
@@ -130,7 +127,7 @@ class EightBallRules {
                     giveBallInHand = false,
                     matchEnded = true,
                     winnerIndex = shooter,
-                    statusBanner = "${playerNames[shooter]} encaçapou a Bola 8 e venceu!"
+                    statusBanner = "${playerNames[shooter]} encaçapou a Bola 8 Preta e venceu!"
                 )
             } else {
                 winner = opponent
@@ -146,25 +143,25 @@ class EightBallRules {
             }
         }
 
-        // 2. Verificar faltas
+        // 2. Faltas
         var foulReason: String? = null
         if (cuePotted) {
-            foulReason = "Branca na caçapa!"
+            foulReason = "Branca caiu"
         } else if (firstHitBall <= 0) {
-            foulReason = "Nenhuma bola atingida!"
+            foulReason = "Nenhuma bola atingida"
         } else if (shooterGroup == BallGroup.OPEN && firstHitBall == 8 && !wasBreak) {
-            foulReason = "Tocou na Bola 8 primeiro!"
+            foulReason = "Tocou na Bola 8 primeiro"
         } else if (shooterGroup == BallGroup.SOLIDS) {
             if (wasShootingForEight && firstHitBall != 8) {
-                foulReason = "Precisava atingir a Bola 8!"
+                foulReason = "Precisava acertar a Bola 8"
             } else if (!wasShootingForEight && firstHitBall !in 1..7) {
-                foulReason = "Tocou na bola adversária primeiro!"
+                foulReason = "Acertou bola Amarela primeiro"
             }
         } else if (shooterGroup == BallGroup.STRIPES) {
             if (wasShootingForEight && firstHitBall != 8) {
-                foulReason = "Precisava atingir a Bola 8!"
+                foulReason = "Precisava acertar a Bola 8"
             } else if (!wasShootingForEight && firstHitBall !in 9..15) {
-                foulReason = "Tocou na bola adversária primeiro!"
+                foulReason = "Acertou bola Vermelha primeiro"
             }
         }
 
@@ -177,45 +174,66 @@ class EightBallRules {
                 giveBallInHand = true,
                 matchEnded = false,
                 winnerIndex = -1,
-                statusBanner = "Falta ($foulReason) • Bola na mão para ${playerNames[opponent]}."
+                statusBanner = "Falta ($foulReason)! Bola na mão para ${playerNames[opponent]}."
             )
         }
 
-        // 3. Definir grupos caso a mesa estivesse aberta (após o estouro inicial)
-        var newlyAssignedMsg = ""
+        // 3. Definir a cor do jogador ao matar a primeira bola após a abertura (!wasBreak)
+        var definedGroup: BallGroup? = null
         if (playerGroups[shooter] == BallGroup.OPEN && !wasBreak) {
-            if (pottedSolids.isNotEmpty() && pottedStripes.isEmpty()) {
+            if (pottedReds.isNotEmpty() && pottedYellows.isEmpty()) {
                 playerGroups[shooter] = BallGroup.SOLIDS
                 playerGroups[opponent] = BallGroup.STRIPES
-                newlyAssignedMsg = " (${playerNames[shooter]} ficou com as Lisas 1-7!)"
-            } else if (pottedStripes.isNotEmpty() && pottedSolids.isEmpty()) {
+                definedGroup = BallGroup.SOLIDS
+            } else if (pottedYellows.isNotEmpty() && pottedReds.isEmpty()) {
                 playerGroups[shooter] = BallGroup.STRIPES
                 playerGroups[opponent] = BallGroup.SOLIDS
-                newlyAssignedMsg = " (${playerNames[shooter]} ficou com as Listradas 9-15!)"
-            } else if (pottedSolids.isNotEmpty() && pottedStripes.isNotEmpty()) {
-                playerGroups[shooter] = BallGroup.SOLIDS
-                playerGroups[opponent] = BallGroup.STRIPES
-                newlyAssignedMsg = " (${playerNames[shooter]} ficou com as Lisas 1-7!)"
+                definedGroup = BallGroup.STRIPES
+            } else if (pottedReds.isNotEmpty() && pottedYellows.isNotEmpty()) {
+                // Se ambas caíram na mesma tacada aberta, define pela primeira bola atingida
+                if (firstHitBall in 9..15) {
+                    playerGroups[shooter] = BallGroup.STRIPES
+                    playerGroups[opponent] = BallGroup.SOLIDS
+                    definedGroup = BallGroup.STRIPES
+                } else {
+                    playerGroups[shooter] = BallGroup.SOLIDS
+                    playerGroups[opponent] = BallGroup.STRIPES
+                    definedGroup = BallGroup.SOLIDS
+                }
             }
         }
 
-        // 4. Decidir se continua jogando
         val activeGroup = playerGroups[shooter]
         val keptTurn = when {
-            wasBreak -> pottedSolids.isNotEmpty() || pottedStripes.isNotEmpty()
-            activeGroup == BallGroup.SOLIDS -> pottedSolids.isNotEmpty()
-            activeGroup == BallGroup.STRIPES -> pottedStripes.isNotEmpty()
-            else -> pottedSolids.isNotEmpty() || pottedStripes.isNotEmpty()
+            wasBreak -> pottedReds.isNotEmpty() || pottedYellows.isNotEmpty()
+            activeGroup == BallGroup.SOLIDS -> pottedReds.isNotEmpty()
+            activeGroup == BallGroup.STRIPES -> pottedYellows.isNotEmpty()
+            else -> pottedReds.isNotEmpty() || pottedYellows.isNotEmpty()
+        }
+
+        if (definedGroup != null) {
+            val colorName = if (definedGroup == BallGroup.SOLIDS) "VERMELHAS" else "AMARELAS"
+            return TurnResolution(
+                nextPlayer = shooter,
+                foulCommitted = false,
+                giveBallInHand = false,
+                matchEnded = false,
+                winnerIndex = -1,
+                statusBanner = "${playerNames[shooter]} ficou com as $colorName!",
+                newlyDefinedShooterGroup = definedGroup,
+                newlyDefinedShooterIndex = shooter
+            )
         }
 
         return if (keptTurn) {
+            val openNote = if (wasBreak) " (Mesa continua aberta)" else ""
             TurnResolution(
                 nextPlayer = shooter,
                 foulCommitted = false,
                 giveBallInHand = false,
                 matchEnded = false,
                 winnerIndex = -1,
-                statusBanner = "Boa tacada! ${playerNames[shooter]} continua jogando$newlyAssignedMsg"
+                statusBanner = "${playerNames[shooter]} continua jogando!$openNote"
             )
         } else {
             currentPlayer = opponent
@@ -225,7 +243,7 @@ class EightBallRules {
                 giveBallInHand = false,
                 matchEnded = false,
                 winnerIndex = -1,
-                statusBanner = "Vez de ${playerNames[opponent]}."
+                statusBanner = "Vez de ${playerNames[opponent]}"
             )
         }
     }

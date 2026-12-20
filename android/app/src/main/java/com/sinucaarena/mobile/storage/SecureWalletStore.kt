@@ -8,17 +8,13 @@ import com.sinucaarena.mobile.model.CueSpec
 import org.json.JSONObject
 import java.util.UUID
 
-/**
- * Armazena moedas, tacos comprados e níveis (Força, Efeito, Tempo) protegidos por assinatura
- * HMAC-SHA256 calculada dentro do binário C++ nativo (libsinuca_core.so).
- */
 class SecureWalletStore(context: Context) {
     private val prefs = context.getSharedPreferences("sinuca_arena_vault", Context.MODE_PRIVATE)
 
     var playerId: String = ""
         private set
 
-    var playerName: String = "Jogador"
+    var playerName: String = "Jogador 1"
         private set
 
     var coins: Int = 200
@@ -33,10 +29,56 @@ class SecureWalletStore(context: Context) {
     var serverUrl: String = "ws://10.0.2.2:3456/ws"
         private set
 
+    // Preferências de Controle e Jogo (Configurações)
+    var tapToAim: Boolean = true
+        private set
+
+    var aimSensitivity: Float = 1.0f // 0.25f .. 2.0f
+        private set
+
+    var powerBarOnRight: Boolean = true
+        private set
+
+    var soundEnabled: Boolean = true
+        private set
+
+    var vibrationEnabled: Boolean = true
+        private set
+
     private val cueStates = mutableMapOf<String, CueProgress>()
 
     init {
         loadAndVerify()
+    }
+
+    private fun loadSettings() {
+        serverUrl = prefs.getString("server_url", "ws://10.0.2.2:3456/ws") ?: "ws://10.0.2.2:3456/ws"
+        tapToAim = prefs.getBoolean("cfg_tap_to_aim", true)
+        aimSensitivity = prefs.getFloat("cfg_aim_sens", 1.0f).coerceIn(0.25f, 2.0f)
+        powerBarOnRight = prefs.getBoolean("cfg_power_right", true)
+        soundEnabled = prefs.getBoolean("cfg_sound", true)
+        vibrationEnabled = prefs.getBoolean("cfg_vibrate", true)
+    }
+
+    fun updateSettings(
+        newTapToAim: Boolean = tapToAim,
+        newSensitivity: Float = aimSensitivity,
+        newPowerOnRight: Boolean = powerBarOnRight,
+        newSound: Boolean = soundEnabled,
+        newVibration: Boolean = vibrationEnabled
+    ) {
+        tapToAim = newTapToAim
+        aimSensitivity = newSensitivity.coerceIn(0.25f, 2.0f)
+        powerBarOnRight = newPowerOnRight
+        soundEnabled = newSound
+        vibrationEnabled = newVibration
+        prefs.edit()
+            .putBoolean("cfg_tap_to_aim", tapToAim)
+            .putFloat("cfg_aim_sens", aimSensitivity)
+            .putBoolean("cfg_power_right", powerBarOnRight)
+            .putBoolean("cfg_sound", soundEnabled)
+            .putBoolean("cfg_vibrate", vibrationEnabled)
+            .apply()
     }
 
     private fun resetDefaults() {
@@ -59,9 +101,9 @@ class SecureWalletStore(context: Context) {
     }
 
     private fun loadAndVerify() {
+        loadSettings()
         val rawPayload = prefs.getString("payload", null)
         val rawSig = prefs.getString("sig", null)
-        serverUrl = prefs.getString("server_url", "ws://10.0.2.2:3456/ws") ?: "ws://10.0.2.2:3456/ws"
 
         if (rawPayload == null || rawSig == null || !NativeBridge.nativeVerifyWallet(rawPayload, rawSig)) {
             resetDefaults()
@@ -71,7 +113,7 @@ class SecureWalletStore(context: Context) {
         try {
             val root = JSONObject(rawPayload)
             playerId = root.optString("playerId", UUID.randomUUID().toString().take(12))
-            playerName = root.optString("playerName", "Jogador")
+            playerName = root.optString("playerName", "Jogador 1")
             coins = root.optInt("coins", 200).coerceAtLeast(0)
             bestTimeAttackScore = root.optInt("bestScore", 0).coerceAtLeast(0)
             equippedCueId = root.optString("equippedCueId", "classic")
@@ -128,7 +170,6 @@ class SecureWalletStore(context: Context) {
         prefs.edit()
             .putString("payload", payload)
             .putString("sig", sig)
-            .putString("server_url", serverUrl)
             .apply()
     }
 
@@ -188,19 +229,19 @@ class SecureWalletStore(context: Context) {
             return "${spec.name} equipado!"
         }
         if (coins < spec.price) {
-            return "Moedas insuficientes (${spec.price} necessárias)."
+            return "Faltam ${spec.price - coins} moedas."
         }
         coins -= spec.price
         cueStates[spec.id] = current.copy(unlocked = true)
         equippedCueId = spec.id
         saveSigned()
-        return "${spec.name} comprado e equipado!"
+        return "${spec.name} desbloqueado e equipado!"
     }
 
     fun upgradeCueStat(cueId: String, stat: String): String {
         val spec = CueCatalog.findById(cueId)
         val cur = getCueProgress(spec.id)
-        if (!cur.unlocked) return "Compre o taco primeiro."
+        if (!cur.unlocked) return "Desbloqueie este taco primeiro."
 
         val level = when (stat) {
             "force" -> cur.forceLevel
@@ -209,11 +250,11 @@ class SecureWalletStore(context: Context) {
             else -> return "Atributo inválido."
         }
         if (level >= CueCatalog.MAX_STAT_LEVEL) {
-            return "Este atributo já está no nível máximo (10)!"
+            return "Nível máximo (10) alcançado!"
         }
         val cost = CueCatalog.upgradeCost(level)
         if (coins < cost) {
-            return "Você precisa de $cost moedas para evoluir."
+            return "Precisa de $cost moedas."
         }
 
         coins -= cost
@@ -223,6 +264,6 @@ class SecureWalletStore(context: Context) {
             else -> cur.copy(tempoLevel = level + 1)
         }
         saveSigned()
-        return "Atributo evoluído para o nível ${level + 1}!"
+        return "Nível ${level + 1} desbloqueado!"
     }
 }
