@@ -33,22 +33,48 @@ const ROLL_FRICTION = 98.0;
 const SLIDE_DRAG = 0.09;
 const E_BALL = 0.965;
 const E_WALL = 0.83;
+const E_JAW = 0.72;
 
 const POCKETS = [
-  { x: PLAY_MIN_X - 4, y: PLAY_MIN_Y - 4, r: 21.0, mouth: 38.0 },
-  { x: TABLE_W * 0.5, y: PLAY_MIN_Y - 7, r: 20.0, mouth: 34.0 },
-  { x: PLAY_MAX_X + 4, y: PLAY_MIN_Y - 4, r: 21.0, mouth: 38.0 },
-  { x: PLAY_MIN_X - 4, y: PLAY_MAX_Y + 4, r: 21.0, mouth: 38.0 },
-  { x: TABLE_W * 0.5, y: PLAY_MAX_Y + 7, r: 20.0, mouth: 34.0 },
-  { x: PLAY_MAX_X + 4, y: PLAY_MAX_Y + 4, r: 21.0, mouth: 38.0 }
+  { x: PLAY_MIN_X - 4, y: PLAY_MIN_Y - 4, r: 21.5 },
+  { x: TABLE_W * 0.5, y: PLAY_MIN_Y - 7, r: 20.5 },
+  { x: PLAY_MAX_X + 4, y: PLAY_MIN_Y - 4, r: 21.5 },
+  { x: PLAY_MIN_X - 4, y: PLAY_MAX_Y + 4, r: 21.5 },
+  { x: TABLE_W * 0.5, y: PLAY_MAX_Y + 7, r: 20.5 },
+  { x: PLAY_MAX_X + 4, y: PLAY_MAX_Y + 4, r: 21.5 }
+];
+
+const JAW_CORNERS = [
+  { x: PLAY_MIN_X + 38.0, y: PLAY_MIN_Y - 2.0, r: 1.5 },
+  { x: PLAY_MIN_X - 2.0, y: PLAY_MIN_Y + 38.0, r: 1.5 },
+  { x: TABLE_W * 0.5 - 34.0, y: PLAY_MIN_Y - 2.0, r: 1.5 },
+  { x: TABLE_W * 0.5 + 34.0, y: PLAY_MIN_Y - 2.0, r: 1.5 },
+  { x: PLAY_MAX_X - 38.0, y: PLAY_MIN_Y - 2.0, r: 1.5 },
+  { x: PLAY_MAX_X + 2.0, y: PLAY_MIN_Y + 38.0, r: 1.5 },
+  { x: PLAY_MIN_X + 38.0, y: PLAY_MAX_Y + 2.0, r: 1.5 },
+  { x: PLAY_MIN_X - 2.0, y: PLAY_MAX_Y - 38.0, r: 1.5 },
+  { x: TABLE_W * 0.5 - 34.0, y: PLAY_MAX_Y + 2.0, r: 1.5 },
+  { x: TABLE_W * 0.5 + 34.0, y: PLAY_MAX_Y + 2.0, r: 1.5 },
+  { x: PLAY_MAX_X - 38.0, y: PLAY_MAX_Y + 2.0, r: 1.5 },
+  { x: PLAY_MAX_X + 2.0, y: PLAY_MAX_Y - 38.0, r: 1.5 }
 ];
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
+function isInHorizontalRailSegment(x: number): boolean {
+  const leftSeg = x >= PLAY_MIN_X + 38.0 && x <= TABLE_W * 0.5 - 34.0;
+  const rightSeg = x >= TABLE_W * 0.5 + 34.0 && x <= PLAY_MAX_X - 38.0;
+  return leftSeg || rightSeg;
+}
+
+function isInVerticalRailSegment(y: number): boolean {
+  return y >= PLAY_MIN_Y + 38.0 && y <= PLAY_MAX_Y - 38.0;
+}
+
 function isNearPocket(x: number, y: number): boolean {
-  return POCKETS.some((p) => Math.hypot(x - p.x, y - p.y) < p.mouth);
+  return POCKETS.some((p) => Math.hypot(x - p.x, y - p.y) < p.r + 14.0);
 }
 
 function overlapsOthers(balls: BallState[], ignoreIdx: number, x: number, y: number): boolean {
@@ -62,18 +88,18 @@ export function createInitialBoard(): AuthoritativeBoard {
   const balls: BallState[] = new Array(16);
   balls[0] = {
     number: 0,
-    x: PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.23,
+    x: PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.24,
     y: TABLE_H * 0.5,
     vx: 0,
     vy: 0,
     active: true
   };
 
-  const rackOrder = [1, 9, 2, 3, 8, 10, 11, 4, 12, 5, 6, 13, 14, 7, 15];
-  const apexX = PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.72;
+  const rackOrder = [1, 9, 2, 10, 8, 3, 4, 11, 5, 12, 13, 6, 14, 7, 15];
+  const apexX = PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.71;
   const apexY = TABLE_H * 0.5;
-  const rowStepX = BALL_R * 1.755;
-  const colStepY = BALL_R * 2.04;
+  const rowStepX = BALL_R * 1.742;
+  const colStepY = BALL_R * 2.015;
 
   let idx = 0;
   for (let row = 0; row < 5; row++) {
@@ -122,9 +148,9 @@ export function placeCueBallAuthoritative(
   if (!board.ballInHand) return false;
   const maxX = board.isOpeningBreak
     ? PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.26
-    : PLAY_MAX_X - BALL_R - 2;
-  const cx = clamp(x, PLAY_MIN_X + BALL_R + 2, maxX);
-  const cy = clamp(y, PLAY_MIN_Y + BALL_R + 2, PLAY_MAX_Y - BALL_R - 2);
+    : PLAY_MAX_X - BALL_R - 4;
+  const cx = clamp(x, PLAY_MIN_X + BALL_R + 4, maxX);
+  const cy = clamp(y, PLAY_MIN_Y + BALL_R + 4, PLAY_MAX_Y - BALL_R - 4);
 
   if (isNearPocket(cx, cy) || overlapsOthers(board.balls, 0, cx, cy)) {
     return false;
@@ -139,7 +165,7 @@ export function placeCueBallAuthoritative(
 }
 
 function respawnCueBall(balls: BallState[]): void {
-  const baseX = PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.23;
+  const baseX = PLAY_MIN_X + (PLAY_MAX_X - PLAY_MIN_X) * 0.24;
   const baseY = TABLE_H * 0.5;
   for (let step = 0; step < 50; step++) {
     const offsetY = (step % 2 === 0 ? 1 : -1) * Math.floor(step / 2) * (BALL_R * 2.1);
@@ -159,7 +185,7 @@ export interface ShotOutcome {
 }
 
 /**
- * Executa toda a física da tacada no servidor e aplica as regras oficiais de Bola 8.
+ * Executa toda a física da tacada no servidor (480Hz + TOI + efeito gradual idêntico ao C++) e aplica as regras oficiais de Bola 8.
  */
 export function simulateAndJudgeShot(
   board: AuthoritativeBoard,
@@ -179,23 +205,56 @@ export function simulateAndJudgeShot(
   const p = clamp(rawPower01, 0.03, 1.0);
   const speed = (0.09 + 0.91 * Math.pow(p, 1.22)) * maxSpeed;
 
+  let shotDirX = Math.cos(angleRad);
+  let shotDirY = Math.sin(angleRad);
+
   const cue = board.balls[0];
-  cue.vx = Math.cos(angleRad) * speed;
-  cue.vy = Math.sin(angleRad) * speed;
+  cue.vx = shotDirX * speed;
+  cue.vy = shotDirY * speed;
 
   let cueSpinX = clamp(rawSpinX, -1, 1) * maxSpinCap;
   const cueSpinY = clamp(rawSpinY, -1, 1) * maxSpinCap;
+  let cueSpinSpeed = cueSpinY * (320.0 + speed * 0.54);
+  let storedSpinVx = 0;
+  let storedSpinVy = 0;
   let spinPending = true;
+  let spinActive = false;
+
   let firstHitBall = -1;
   const pottedSet = new Set<number>();
 
-  const dt = 1 / 240;
-  for (let tick = 0; tick < 240 * 14; tick++) {
+  const dt = 1 / 480;
+  const minDist = BALL_R * 2;
+  const minDistSq = minDist * minDist;
+
+  for (let tick = 0; tick < 480 * 14; tick++) {
     let anyMoving = false;
+
+    if (spinPending) {
+      cueSpinSpeed *= Math.max(0, 1 - 0.25 * dt);
+    }
 
     for (let i = 0; i < 16; i++) {
       const b = board.balls[i];
       if (!b.active) continue;
+
+      if (i === 0 && spinActive) {
+        const spinMag = Math.hypot(storedSpinVx, storedSpinVy);
+        if (spinMag > 3.0) {
+          const transfer = Math.min(spinMag, 1250.0 * dt);
+          const ratio = transfer / spinMag;
+          b.vx += storedSpinVx * ratio;
+          b.vy += storedSpinVy * ratio;
+          storedSpinVx -= storedSpinVx * ratio;
+          storedSpinVy -= storedSpinVy * ratio;
+          anyMoving = true;
+        } else {
+          spinActive = false;
+          storedSpinVx = 0;
+          storedSpinVy = 0;
+        }
+      }
+
       if (b.vx === 0 && b.vy === 0) continue;
       anyMoving = true;
 
@@ -205,7 +264,7 @@ export function simulateAndJudgeShot(
       const sp = Math.hypot(b.vx, b.vy);
       const decel = ROLL_FRICTION + sp * SLIDE_DRAG;
       const ns = Math.max(0, sp - decel * dt);
-      if (ns < 2.2) {
+      if (ns < 1.3) {
         b.vx = 0;
         b.vy = 0;
       } else {
@@ -213,104 +272,181 @@ export function simulateAndJudgeShot(
         b.vy *= ns / sp;
       }
 
-      let fellInPocket = false;
-      for (const pk of POCKETS) {
+      let capturedPocketIdx = -1;
+      for (let pIdx = 0; pIdx < POCKETS.length; pIdx++) {
+        const pk = POCKETS[pIdx];
         const dx = pk.x - b.x;
         const dy = pk.y - b.y;
-        const d = Math.hypot(dx, dy);
-        if (d < pk.r) {
-          fellInPocket = true;
+        if (dx * dx + dy * dy < pk.r * pk.r) {
+          capturedPocketIdx = pIdx;
           break;
         }
       }
+
       if (
-        !fellInPocket &&
+        capturedPocketIdx === -1 &&
         (b.x < PLAY_MIN_X - 4 || b.x > PLAY_MAX_X + 4 || b.y < PLAY_MIN_Y - 4 || b.y > PLAY_MAX_Y + 4)
       ) {
-        fellInPocket = true;
+        let bestDistSq = 1e9;
+        for (let pIdx = 0; pIdx < POCKETS.length; pIdx++) {
+          const dx = POCKETS[pIdx].x - b.x;
+          const dy = POCKETS[pIdx].y - b.y;
+          const dSq = dx * dx + dy * dy;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            capturedPocketIdx = pIdx;
+          }
+        }
       }
-      if (fellInPocket) {
+
+      if (capturedPocketIdx !== -1) {
         b.active = false;
         b.vx = 0;
         b.vy = 0;
+        b.x = POCKETS[capturedPocketIdx].x;
+        b.y = POCKETS[capturedPocketIdx].y;
         pottedSet.add(i);
         continue;
       }
-      if (!b.active) continue;
 
-      const nearP = isNearPocket(b.x, b.y);
       let hitWall = false;
-      if (b.x < PLAY_MIN_X + BALL_R && (!nearP || b.x < PLAY_MIN_X - BALL_R * 1.5)) {
-        b.x = PLAY_MIN_X + BALL_R;
-        b.vx = Math.abs(b.vx) * E_WALL;
-        b.vy = b.vy * E_WALL + (i === 0 ? cueSpinX * 140 : 0);
-        hitWall = true;
-      } else if (b.x > PLAY_MAX_X - BALL_R && (!nearP || b.x > PLAY_MAX_X + BALL_R * 1.5)) {
-        b.x = PLAY_MAX_X - BALL_R;
-        b.vx = -Math.abs(b.vx) * E_WALL;
-        b.vy = b.vy * E_WALL - (i === 0 ? cueSpinX * 140 : 0);
-        hitWall = true;
-      }
+      const sideKick = i === 0 ? cueSpinX * (185.0 + sp * 0.26) : 0;
 
-      if (b.y < PLAY_MIN_Y + BALL_R && (!nearP || b.y < PLAY_MIN_Y - BALL_R * 1.5)) {
-        b.y = PLAY_MIN_Y + BALL_R;
-        b.vy = Math.abs(b.vy) * E_WALL;
-        b.vx = b.vx * E_WALL - (i === 0 ? cueSpinX * 140 : 0);
-        hitWall = true;
-      } else if (b.y > PLAY_MAX_Y - BALL_R && (!nearP || b.y > PLAY_MAX_Y + BALL_R * 1.5)) {
-        b.y = PLAY_MAX_Y - BALL_R;
-        b.vy = -Math.abs(b.vy) * E_WALL;
-        b.vx = b.vx * E_WALL + (i === 0 ? cueSpinX * 140 : 0);
-        hitWall = true;
-      }
-
-      if (hitWall && i === 0) cueSpinX *= 0.45;
-    }
-
-    for (let i = 0; i < 16; i++) {
-      const a = board.balls[i];
-      if (!a.active) continue;
-      for (let j = i + 1; j < 16; j++) {
-        const b = board.balls[j];
-        if (!b.active) continue;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist >= BALL_R * 2 || dist < 1e-4) continue;
-
-        const nx = dx / dist;
-        const ny = dy / dist;
-        const overlap = (BALL_R * 2 - dist) * 0.5;
-        a.x -= nx * overlap;
-        a.y -= ny * overlap;
-        b.x += nx * overlap;
-        b.y += ny * overlap;
-
-        const vrel = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
-        if (vrel <= 0) continue;
-
-        const imp = vrel * (1 + E_BALL) * 0.5;
-        a.vx -= imp * nx;
-        a.vy -= imp * ny;
-        b.vx += imp * nx;
-        b.vy += imp * ny;
-
-        if (firstHitBall === -1 && (i === 0 || j === 0)) {
-          firstHitBall = i === 0 ? j : i;
+      if (isInVerticalRailSegment(b.y)) {
+        if (b.x < PLAY_MIN_X + BALL_R) {
+          b.x = PLAY_MIN_X + BALL_R;
+          b.vx = Math.abs(b.vx) * E_WALL;
+          b.vy = b.vy * E_WALL + sideKick;
+          hitWall = true;
+        } else if (b.x > PLAY_MAX_X - BALL_R) {
+          b.x = PLAY_MAX_X - BALL_R;
+          b.vx = -Math.abs(b.vx) * E_WALL;
+          b.vy = b.vy * E_WALL - sideKick;
+          hitWall = true;
         }
-        if (i === 0 && spinPending) {
-          a.vx += nx * cueSpinY * vrel * 0.58;
-          a.vy += ny * cueSpinY * vrel * 0.58;
-          spinPending = false;
-        } else if (j === 0 && spinPending) {
-          b.vx -= nx * cueSpinY * vrel * 0.58;
-          b.vy -= ny * cueSpinY * vrel * 0.58;
-          spinPending = false;
+      }
+
+      if (isInHorizontalRailSegment(b.x)) {
+        if (b.y < PLAY_MIN_Y + BALL_R) {
+          b.y = PLAY_MIN_Y + BALL_R;
+          b.vy = Math.abs(b.vy) * E_WALL;
+          b.vx = b.vx * E_WALL - sideKick;
+          hitWall = true;
+        } else if (b.y > PLAY_MAX_Y - BALL_R) {
+          b.y = PLAY_MAX_Y - BALL_R;
+          b.vy = -Math.abs(b.vy) * E_WALL;
+          b.vx = b.vx * E_WALL + sideKick;
+          hitWall = true;
+        }
+      }
+
+      for (const jaw of JAW_CORNERS) {
+        const dx = b.x - jaw.x;
+        const dy = b.y - jaw.y;
+        const jawMin = BALL_R + jaw.r;
+        const distSq = dx * dx + dy * dy;
+        if (distSq < jawMin * jawMin && distSq > 1e-5) {
+          const dist = Math.sqrt(distSq);
+          const nx = dx / dist;
+          const ny = dy / dist;
+          b.x = jaw.x + nx * jawMin;
+          b.y = jaw.y + ny * jawMin;
+          const vn = b.vx * nx + b.vy * ny;
+          if (vn < 0) {
+            b.vx -= (1 + E_JAW) * vn * nx;
+            b.vy -= (1 + E_JAW) * vn * ny;
+            hitWall = true;
+          }
+        }
+      }
+
+      if (hitWall && i === 0) {
+        cueSpinX *= 0.45;
+        const nSp = Math.hypot(b.vx, b.vy);
+        if (nSp > 5.0) {
+          shotDirX = b.vx / nSp;
+          shotDirY = b.vy / nSp;
         }
       }
     }
 
-    if (!anyMoving) break;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < 16; i++) {
+        const a = board.balls[i];
+        if (!a.active) continue;
+        for (let j = i + 1; j < 16; j++) {
+          const b = board.balls[j];
+          if (!b.active) continue;
+          let dx = b.x - a.x;
+          let dy = b.y - a.y;
+          let distSq = dx * dx + dy * dy;
+          if (distSq >= minDistSq || distSq < 1e-6) continue;
+
+          const rvx = a.vx - b.vx;
+          const rvy = a.vy - b.vy;
+          const rSpeedSq = rvx * rvx + rvy * rvy;
+          let rewindT = 0;
+
+          if (pass === 0 && rSpeedSq > 25.0) {
+            const bCoef = dx * rvx + dy * rvy;
+            if (bCoef > 0) {
+              const disc = bCoef * bCoef - rSpeedSq * (distSq - minDistSq);
+              if (disc >= 0) {
+                rewindT = clamp((-bCoef + Math.sqrt(disc)) / rSpeedSq, 0, dt);
+                a.x -= a.vx * rewindT;
+                a.y -= a.vy * rewindT;
+                b.x -= b.vx * rewindT;
+                b.y -= b.vy * rewindT;
+                dx = b.x - a.x;
+                dy = b.y - a.y;
+                distSq = dx * dx + dy * dy;
+              }
+            }
+          }
+
+          const dist = Math.sqrt(Math.max(1e-6, distSq));
+          const nx = dx / dist;
+          const ny = dy / dist;
+
+          if (dist < minDist) {
+            const overlap = (minDist - dist) * 0.502;
+            a.x -= nx * overlap;
+            a.y -= ny * overlap;
+            b.x += nx * overlap;
+            b.y += ny * overlap;
+          }
+
+          const vrel = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
+          if (vrel <= 0) continue;
+
+          const imp = vrel * (1 + E_BALL) * 0.5;
+          a.vx -= imp * nx;
+          a.vy -= imp * ny;
+          b.vx += imp * nx;
+          b.vy += imp * ny;
+
+          if (rewindT > 0) {
+            a.x += a.vx * rewindT;
+            a.y += a.vy * rewindT;
+            b.x += b.vx * rewindT;
+            b.y += b.vy * rewindT;
+          }
+
+          if (firstHitBall === -1 && (i === 0 || j === 0)) {
+            firstHitBall = i === 0 ? j : i;
+          }
+
+          if ((i === 0 || j === 0) && spinPending) {
+            storedSpinVx = shotDirX * cueSpinSpeed;
+            storedSpinVy = shotDirY * cueSpinSpeed;
+            spinActive = Math.abs(cueSpinSpeed) > 4.0;
+            spinPending = false;
+          }
+        }
+      }
+    }
+
+    if (!anyMoving && !spinActive) break;
   }
 
   // Julgar resultado da tacada

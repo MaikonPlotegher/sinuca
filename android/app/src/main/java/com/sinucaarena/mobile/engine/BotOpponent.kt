@@ -21,15 +21,26 @@ data class BotShotPlan(
  */
 object BotOpponent {
     private val pockets = arrayOf(
-        floatArrayOf(46f, 46f),
-        floatArrayOf(500f, 42f),
-        floatArrayOf(954f, 46f),
-        floatArrayOf(46f, 454f),
-        floatArrayOf(500f, 458f),
-        floatArrayOf(954f, 454f)
+        floatArrayOf(44f, 44f),
+        floatArrayOf(500f, 41f),
+        floatArrayOf(956f, 44f),
+        floatArrayOf(44f, 456f),
+        floatArrayOf(500f, 459f),
+        floatArrayOf(956f, 456f)
     )
 
-    private const val BALL_R = 14.0f
+    private const val BALL_R = 13.8f
+
+    private fun isSpotFree(ballsBuffer: FloatArray, x: Float, y: Float): Boolean {
+        for (i in 1..15) {
+            if (ballsBuffer[i * 5 + 4] > 0.5f) {
+                if (hypot(ballsBuffer[i * 5] - x, ballsBuffer[i * 5 + 1] - y) < BALL_R * 2.15f) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
 
     fun planShot(
         ballsBuffer: FloatArray,
@@ -84,10 +95,12 @@ object BotOpponent {
             val len = hypot(dx, dy).coerceAtLeast(1f)
             val candX = (tx + (dx / len) * 110f).coerceIn(70f, 930f)
             val candY = (ty + (dy / len) * 110f).coerceIn(70f, 430f)
-            placedX = candX
-            placedY = candY
-            cueX = candX
-            cueY = candY
+            if (isSpotFree(ballsBuffer, candX, candY)) {
+                placedX = candX
+                placedY = candY
+                cueX = candX
+                cueY = candY
+            }
         }
 
         var bestScore = -1e9f
