@@ -13,18 +13,16 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install NDK 26.1 and CMake 3.22.1
+      - name: Install Android SDK Platform 34, NDK 26.1 and CMake 3.22.1
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMGR" --licenses > /dev/null || true
+          "$SDKMGR" --install "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
 
       - name: Generate Release Signing Keystore
         working-directory: android
@@ -54,7 +52,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'SinucaArenaKey2026!' }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'sinuca_arena' }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'SinucaArenaKey2026!' }}
-        run: gradle assembleRelease
+        run: gradle assembleRelease --stacktrace
 
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
