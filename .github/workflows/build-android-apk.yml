@@ -1,0 +1,63 @@
+name: Build Sinuca Arena APK (NDK C++ & R8 Release)
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK 26.1 and CMake 3.22.1
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+
+      - name: Generate Release Signing Keystore
+        working-directory: android
+        env:
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD || 'SinucaArenaKey2026!' }}
+          K_ALIAS: ${{ secrets.KEY_ALIAS || 'sinuca_arena' }}
+          K_PASS: ${{ secrets.KEY_PASSWORD || 'SinucaArenaKey2026!' }}
+        run: |
+          keytool -genkeypair -v \
+            -keystore release.keystore \
+            -alias "$K_ALIAS" \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass "$KS_PASS" \
+            -keypass "$K_PASS" \
+            -dname "CN=SinucaArena, OU=MobileGame, O=SinucaArena, L=BR, S=SP, C=BR"
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Signed Obfuscated Release APK (C++ NDK + R8)
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'SinucaArenaKey2026!' }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'sinuca_arena' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'SinucaArenaKey2026!' }}
+        run: gradle assembleRelease
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sinuca-arena-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
