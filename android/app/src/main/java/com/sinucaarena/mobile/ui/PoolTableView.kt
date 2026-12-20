@@ -114,18 +114,21 @@ class PoolTableView(
     private val spinModalBallCenter = floatArrayOf(0f, 0f, 0f)
     private val spinModalResetRect = RectF()
     private val powerTrackRect = RectF()
+    private val fineWheelRect = RectF()
     private val tableOuterRect = RectF()
     private val bottomBarRect = RectF()
-    private var topStripH: Float = 56f
+    private var topStripH: Float = 48f
     private var tableScale: Float = 1f
 
     // Gestos
     private enum class TouchTarget {
-        NONE, SETTINGS_BTN, SPIN_BTN, SPIN_MODAL_BALL, SPIN_MODAL_RESET, POWER_TRACK, DRAG_CUE_BALL, TABLE_AIM
+        NONE, SETTINGS_BTN, SPIN_BTN, SPIN_MODAL_BALL, SPIN_MODAL_RESET, POWER_TRACK, FINE_WHEEL, DRAG_CUE_BALL, TABLE_AIM
     }
     private var activeTouch: TouchTarget = TouchTarget.NONE
     private var touchDownX: Float = 0f
     private var touchDownY: Float = 0f
+    private var lastWheelY: Float = 0f
+    private var fineWheelScroll: Float = 0f
     private var aimDragged: Boolean = false
     private var lastTouchAngleToCue: Float = 0f
     private var lastAimSentMs: Long = 0L
@@ -438,49 +441,52 @@ class PoolTableView(
 
     private fun computeLayoutRects(w: Float, h: Float) {
         if (w <= 0f || h <= 0f) return
-        topStripH = max(62f, h * 0.115f)
-        val sideW = max(72f, w * 0.072f)
-        val bottomH = max(80f, h * 0.175f)
+        // Margens mais enxutas para deixar a mesa bem maior na tela
+        topStripH = max(48f, h * 0.088f)
+        val sideW = max(58f, w * 0.060f)
+        val bottomH = max(68f, h * 0.148f)
         val powerRight = wallet.powerBarOnRight
 
-        // Botão Config no canto superior direito (ou esquerdo se barra estiver na direita)
-        val cfgSize = min(50f, topStripH - 12f)
+        val cfgSize = min(42f, topStripH - 8f)
         val cfgTop = (topStripH - cfgSize) * 0.5f
-        val cfgLeft = if (powerRight) 14f else (w - cfgSize - 14f)
+        val cfgLeft = if (powerRight) 12f else (w - cfgSize - 12f)
         settingsBtnRect.set(cfgLeft, cfgTop, cfgLeft + cfgSize, cfgTop + cfgSize)
 
-        // Botão de Efeito ao lado do botão de Config e um pouco maior
         val spinR = cfgSize * 0.56f
         val spinCx = if (powerRight) {
-            settingsBtnRect.right + spinR + 14f
+            settingsBtnRect.right + spinR + 12f
         } else {
-            settingsBtnRect.left - spinR - 14f
+            settingsBtnRect.left - spinR - 12f
         }
         spinBtnCenter[0] = spinCx
         spinBtnCenter[1] = topStripH * 0.5f
         spinBtnCenter[2] = spinR
 
-        // Mesa centralizada entre faixa superior e barra inferior
-        val availW = w - sideW * 2f - 12f
-        val availH = h - topStripH - bottomH - 6f
+        // Mesa ampliada centralizada
+        val availW = w - sideW * 2f - 8f
+        val availH = h - topStripH - bottomH - 4f
         tableScale = min(availW / 1000f, availH / 500f)
         val drawW = 1000f * tableScale
         val drawH = 500f * tableScale
-        val tLeft = sideW + 6f + (availW - drawW) * 0.5f
+        val tLeft = sideW + 4f + (availW - drawW) * 0.5f
         val tTop = topStripH + (availH - drawH) * 0.5f
         tableOuterRect.set(tLeft, tTop, tLeft + drawW, tTop + drawH)
 
-        // Barra de força compacta no lado esquerdo por padrão
-        val barW = min(56f, sideW - 14f)
-        val barH = drawH * 0.70f
+        // Barra de força compacta (lado esquerdo por padrão)
+        val barW = min(48f, sideW - 10f)
+        val barH = drawH * 0.68f
         val barCenterY = tableOuterRect.centerY()
-        val barLeft = if (powerRight) (w - barW - 12f) else 12f
+        val barLeft = if (powerRight) (w - barW - 8f) else 8f
         powerTrackRect.set(barLeft, barCenterY - barH * 0.5f, barLeft + barW, barCenterY + barH * 0.5f)
 
-        // Barra inferior completa (Perfis com Timer + Aposta no centro)
-        bottomBarRect.set(14f, h - bottomH, w - 14f, h - 6f)
+        // Roda de Mira Fina no lado direito (oposto à barra de força)
+        val wheelW = min(44f, sideW - 12f)
+        val wheelH = drawH * 0.64f
+        val wheelLeft = if (powerRight) 8f else (w - wheelW - 8f)
+        fineWheelRect.set(wheelLeft, barCenterY - wheelH * 0.5f, wheelLeft + wheelW, barCenterY + wheelH * 0.5f)
 
-        // Aba central ampliada de Efeito (quando aberta)
+        bottomBarRect.set(12f, h - bottomH, w - 12f, h - 4f)
+
         val modalW = min(w * 0.44f, 360f)
         val modalH = min(h * 0.72f, 340f)
         spinModalRect.set(
@@ -544,7 +550,7 @@ class PoolTableView(
         while (it.hasNext()) {
             val anim = it.next()
             anim.elapsed += dt
-            if (anim.elapsed >= 0.30f) {
+            if (anim.elapsed >= 0.18f) {
                 it.remove()
             }
         }
@@ -837,6 +843,13 @@ class PoolTableView(
                     return true
                 }
 
+                if (fineWheelRect.contains(x, y)) {
+                    activeTouch = TouchTarget.FINE_WHEEL
+                    lastWheelY = y
+                    invalidate()
+                    return true
+                }
+
                 if (mode != GameMode.TIME_ATTACK && rules.ballInHand && ballsBuf[4] > 0.5f) {
                     val cueSx = tableToScreenX(ballsBuf[0])
                     val cueSy = tableToScreenY(ballsBuf[1])
@@ -862,6 +875,13 @@ class PoolTableView(
                 when (activeTouch) {
                     TouchTarget.POWER_TRACK -> {
                         pullPower01 = computePowerFromTrackY(y)
+                    }
+                    TouchTarget.FINE_WHEEL -> {
+                        val dy = y - lastWheelY
+                        lastWheelY = y
+                        fineWheelScroll = (fineWheelScroll + dy) % 16f
+                        aimAngleRad += dy * 0.0020f * wallet.aimSensitivity
+                        notifyOnlineAimThrottled()
                     }
                     TouchTarget.DRAG_CUE_BALL -> {
                         val tx = screenToTableX(x)
@@ -974,8 +994,9 @@ class PoolTableView(
         // 6. Faixa superior: Status central + Botão de Efeito ao lado do botão Config
         drawTopStripControls(canvas)
 
-        // 7. Barra de Força compacta à esquerda
+        // 7. Barra de Força compacta à esquerda e Roda de Mira Fina à direita
         drawCuePowerTrack(canvas)
+        drawFineAimWheel(canvas)
 
         // 8. Barra inferior: Perfis quadrados com Timer + Calhas + Aposta da Mesa no centro
         drawBottomHudAndBetPlaque(canvas)
@@ -1277,11 +1298,11 @@ class PoolTableView(
     private fun drawPocketDropAnimations(canvas: Canvas) {
         val baseR = 13.8f * tableScale
         for (anim in pocketAnims) {
-            val t = (anim.elapsed / 0.30f).coerceIn(0f, 1f)
+            val t = (anim.elapsed / 0.18f).coerceIn(0f, 1f)
             val curX = anim.startX + (anim.pocketX - anim.startX) * t
             val curY = anim.startY + (anim.pocketY - anim.startY) * t
-            val scale = 1f - 0.72f * t
-            val fade = 1f - 0.85f * t
+            val scale = 1f - 0.42f * t
+            val fade = 1f - 0.90f * t
             drawSingleBallVisual(
                 canvas,
                 anim.ballNum,
@@ -1359,31 +1380,99 @@ class PoolTableView(
             canvas.drawCircle(cx, cy, 22f * tableScale, strokePaint)
         }
 
-        // Taco sobre a mesa
+        // Taco INTEIRO realista sobre a mesa (haste longa + anel + cabo + borracha traseira)
         val dirX = cos(aimAngleRad)
         val dirY = sin(aimAngleRad)
         val pullDist = (18f + pullPower01 * 64f - cueStrikeAnim * 12f) * tableScale
-        val stickLen = 270f * tableScale
+        val stickLen = 470f * tableScale
 
         val tipX = cx - dirX * pullDist
         val tipY = cy - dirY * pullDist
+        val midX = tipX - dirX * (stickLen * 0.56f)
+        val midY = tipY - dirY * (stickLen * 0.56f)
         val buttX = tipX - dirX * stickLen
         val buttY = tipY - dirY * stickLen
 
+        // Sombra do taco inteiro
         strokePaint.strokeCap = Paint.Cap.ROUND
-        strokePaint.strokeWidth = 7.5f * tableScale
+        strokePaint.color = Color.argb(70, 0, 0, 0)
+        strokePaint.strokeWidth = 9.5f * tableScale
+        canvas.drawLine(tipX + 3f, tipY + 5f, buttX + 3f, buttY + 5f, strokePaint)
+
+        // Cabo traseiro mais grosso (cor principal do taco)
+        strokePaint.strokeWidth = 9.2f * tableScale
         strokePaint.shader = LinearGradient(
-            tipX, tipY, buttX, buttY,
-            cueSpec.accentColor, cueSpec.primaryColor, Shader.TileMode.CLAMP
+            midX, midY, buttX, buttY,
+            cueSpec.primaryColor, Color.parseColor("#1C0E07"), Shader.TileMode.CLAMP
         )
-        canvas.drawLine(tipX, tipY, buttX, buttY, strokePaint)
+        canvas.drawLine(midX, midY, buttX, buttY, strokePaint)
         strokePaint.shader = null
 
+        // Haste dianteira (madeira clara/marfim)
+        strokePaint.strokeWidth = 6.2f * tableScale
+        strokePaint.shader = LinearGradient(
+            tipX, tipY, midX, midY,
+            Color.parseColor("#F5E4C8"), cueSpec.accentColor, Shader.TileMode.CLAMP
+        )
+        canvas.drawLine(tipX, tipY, midX, midY, strokePaint)
+        strokePaint.shader = null
+
+        // Anel metálico central + borracha na ponta traseira
+        strokePaint.color = Color.parseColor("#EAB308")
+        strokePaint.strokeWidth = 8.4f * tableScale
+        canvas.drawLine(midX, midY, midX - dirX * 6f * tableScale, midY - dirY * 6f * tableScale, strokePaint)
+
+        strokePaint.color = Color.parseColor("#111827")
+        strokePaint.strokeWidth = 9.4f * tableScale
+        canvas.drawLine(buttX, buttY, buttX + dirX * 8f * tableScale, buttY + dirY * 8f * tableScale, strokePaint)
+
+        // Virola branca + sola azul na ponta frontal
         strokePaint.color = Color.WHITE
-        strokePaint.strokeWidth = 6.5f * tableScale
-        canvas.drawLine(tipX, tipY, tipX - dirX * 7f * tableScale, tipY - dirY * 7f * tableScale, strokePaint)
+        strokePaint.strokeWidth = 5.8f * tableScale
+        canvas.drawLine(tipX, tipY, tipX - dirX * 8f * tableScale, tipY - dirY * 8f * tableScale, strokePaint)
         strokePaint.color = Color.parseColor("#38BDF8")
         canvas.drawPoint(tipX, tipY, strokePaint)
+    }
+
+    private fun drawFineAimWheel(canvas: Canvas) {
+        drawWoodBox(canvas, fineWheelRect, 12f, if (activeTouch == TouchTarget.FINE_WHEEL) "#FACC15" else "#7C5841")
+
+        val pad = 7f
+        val inner = RectF(
+            fineWheelRect.left + pad,
+            fineWheelRect.top + 22f,
+            fineWheelRect.right - pad,
+            fineWheelRect.bottom - 10f
+        )
+
+        // Cilindro metálico/escuro da roda de mira
+        fillPaint.shader = LinearGradient(
+            inner.left, inner.top, inner.left, inner.bottom,
+            intArrayOf(Color.parseColor("#1C1410"), Color.parseColor("#3B2B22"), Color.parseColor("#1C1410")),
+            floatArrayOf(0f, 0.5f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(inner, 8f, 8f, fillPaint)
+        fillPaint.shader = null
+
+        // Frisos horizontais que rolam junto com o dedo do jogador
+        canvas.save()
+        canvas.clipRect(inner)
+        strokePaint.color = Color.parseColor("#A88E7B")
+        strokePaint.strokeWidth = 2.2f
+        val step = 16f
+        var gy = inner.top - step + ((fineWheelScroll % step) + step) % step
+        while (gy < inner.bottom + step) {
+            canvas.drawLine(inner.left + 4f, gy, inner.right - 4f, gy, strokePaint)
+            gy += step
+        }
+        canvas.restore()
+
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.textSize = 10.5f
+        textPaint.isFakeBoldText = true
+        textPaint.color = Color.parseColor("#EDE0D4")
+        canvas.drawText("MIRA", fineWheelRect.centerX(), fineWheelRect.top + 15f, textPaint)
     }
 
     private fun drawCuePowerTrack(canvas: Canvas) {

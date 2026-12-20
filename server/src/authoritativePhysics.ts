@@ -35,12 +35,12 @@ const E_BALL = 0.96;
 const E_WALL = 0.82;
 
 const POCKETS = [
-  { x: PLAY_MIN_X - 4, y: PLAY_MIN_Y - 4, r: 25.5, mouth: 38.0 },
-  { x: TABLE_W * 0.5, y: PLAY_MIN_Y - 6, r: 24.5, mouth: 34.0 },
-  { x: PLAY_MAX_X + 4, y: PLAY_MIN_Y - 4, r: 25.5, mouth: 38.0 },
-  { x: PLAY_MIN_X - 4, y: PLAY_MAX_Y + 4, r: 25.5, mouth: 38.0 },
-  { x: TABLE_W * 0.5, y: PLAY_MAX_Y + 6, r: 24.5, mouth: 34.0 },
-  { x: PLAY_MAX_X + 4, y: PLAY_MAX_Y + 4, r: 25.5, mouth: 38.0 }
+  { x: PLAY_MIN_X - 4, y: PLAY_MIN_Y - 4, r: 21.0, mouth: 38.0 },
+  { x: TABLE_W * 0.5, y: PLAY_MIN_Y - 7, r: 20.0, mouth: 34.0 },
+  { x: PLAY_MAX_X + 4, y: PLAY_MIN_Y - 4, r: 21.0, mouth: 38.0 },
+  { x: PLAY_MIN_X - 4, y: PLAY_MAX_Y + 4, r: 21.0, mouth: 38.0 },
+  { x: TABLE_W * 0.5, y: PLAY_MAX_Y + 7, r: 20.0, mouth: 34.0 },
+  { x: PLAY_MAX_X + 4, y: PLAY_MAX_Y + 4, r: 21.0, mouth: 38.0 }
 ];
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -223,10 +223,6 @@ export function simulateAndJudgeShot(
           b.vy = 0;
           pottedSet.add(i);
           break;
-        } else if (d < pk.mouth && d > 0.5) {
-          const pull = 680 * (1 - d / pk.mouth);
-          b.vx += (dx / d) * pull * dt;
-          b.vy += (dy / d) * pull * dt;
         }
       }
       if (!b.active) continue;
